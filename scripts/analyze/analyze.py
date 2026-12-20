@@ -17,16 +17,17 @@ Flags:
   --transcripts-dir    Override transcript directory (default: auto-detect from cwd)
   --session ID         Load only one session
   --all-sessions       Load all sessions in transcripts dir
-  --redact             Mask credential patterns in tool_input_json / tool_result_json
-                       before storing. Patterns: AWS key (AKIA...), OpenAI key (sk-...),
-                       GitHub PAT (ghp_...). Off by default (local use).
+  --redact             Mask known credential formats in every stored text (best effort)
+                       before storing
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import json
+import os
 import pathlib
 import re
 import sqlite3
@@ -37,7 +38,7 @@ import csv
 import io
 import uuid as _uuid_mod
 
-from redact import redact, REDACT_RE  # noqa: F401 — re-exported for backward compat
+from redact import redact
 from _ansi import red, yellow, green  # noqa: F401
 
 # ---------------------------------------------------------------------------
@@ -67,6 +68,12 @@ MODEL_ALIAS_PREFIX = {
 
 def open_db(db_path: pathlib.Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    # Transcripts can hold secrets that redaction doesn't know, so only the user may read
+    # them. SQLite gives its -wal and -shm files the mode of the database.
+    os.close(os.open(db_path, os.O_CREAT | os.O_RDONLY, 0o600))
+    for path in (db_path, *db_path.parent.glob(db_path.name + "-*")):
+        with contextlib.suppress(OSError):  # someone else's file
+            path.chmod(0o600)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     # Apply schema
@@ -203,6 +210,10 @@ def _try_parse_decision(attachment: dict) -> str | None:
     return None
 
 
+# Every events column that holds text from the session, not an identifier.
+EVENT_TEXT_COLUMNS = ("tool_input_json", "tool_result_json", "thinking_text", "decision", "git_branch", "cwd")
+
+
 def parse_event_row(raw: dict, session_id: str, agent_id: str | None,
                     agent_type: str | None, do_redact: bool) -> list[dict]:
     """
@@ -265,8 +276,6 @@ def parse_event_row(raw: dict, session_id: str, agent_id: str | None,
     if tool_uses:
         # One row per tool_use; carry thinking only on the first row
         for i, (tuid, tname, tinput) in enumerate(tool_uses):
-            if do_redact:
-                tinput = redact(tinput)
             row = dict(base)
             row["event_id"]        = f"{uuid}__tu_{i}" if i > 0 else uuid
             row["tool_use_id"]     = tuid
@@ -283,8 +292,6 @@ def parse_event_row(raw: dict, session_id: str, agent_id: str | None,
     elif tool_results:
         # user turn with tool_result blocks
         for i, (tuid, tresult) in enumerate(tool_results):
-            if do_redact:
-                tresult = redact(tresult)
             row = dict(base)
             row["event_id"]         = f"{uuid}__tr_{i}" if i > 0 else uuid
             row["tool_use_id"]      = tuid
@@ -301,6 +308,10 @@ def parse_event_row(raw: dict, session_id: str, agent_id: str | None,
         row["event_id"] = uuid
         rows.append(row)
 
+    if do_redact:
+        for row in rows:
+            for column in EVENT_TEXT_COLUMNS:
+                row[column] = redact(row[column])
     return rows
 
 
@@ -404,6 +415,8 @@ def load_subagent(conn: sqlite3.Connection, jsonl_path: pathlib.Path,
 
     upsert_events(conn, all_rows)
 
+    if do_redact:
+        description = redact(description)
     conn.execute("""
         INSERT OR REPLACE INTO subagents
           (agent_id, session_id, agent_type, description, spawned_at, stopped_at, model)
@@ -458,6 +471,8 @@ def load_session(conn: sqlite3.Connection, session_id: str,
         "SELECT COUNT(*) FROM events WHERE session_id=?", (session_id,)
     ).fetchone()[0]
 
+    if do_redact:
+        smeta["git_branch"], smeta["cwd"] = redact(smeta["git_branch"]), redact(smeta["cwd"])
     conn.execute("""
         INSERT OR REPLACE INTO sessions
           (session_id, started_at, ended_at, git_branch, cwd, parent_jsonl_path, event_count)
@@ -474,7 +489,7 @@ def load_session(conn: sqlite3.Connection, session_id: str,
 # Orchestration log parsing
 # ---------------------------------------------------------------------------
 
-def _parse_orchestration_log(conn: sqlite3.Connection, session_id: str) -> None:
+def _parse_orchestration_log(conn: sqlite3.Connection, session_id: str, do_redact: bool) -> None:
     """
     Parse .claude/orchestration.local.md for iteration log entries.
     Best-effort: supports two formats:
@@ -594,6 +609,8 @@ def _parse_orchestration_log(conn: sqlite3.Connection, session_id: str) -> None:
     # Flush any remaining pending entry at EOF
     _flush_pending(pending)
 
+    if do_redact:
+        rows = [tuple(redact(v) if isinstance(v, str) else v for v in row) for row in rows]
     if rows:
         conn.executemany("""
             INSERT INTO iterations (session_id, phase, iteration_n, agent, gate_result, message, ts)
@@ -628,7 +645,7 @@ def cmd_load(args, conn: sqlite3.Connection) -> None:
 
     if args.session:
         load_session(conn, args.session, transcripts_dir, do_redact)
-        _parse_orchestration_log(conn, args.session)
+        _parse_orchestration_log(conn, args.session, do_redact)
     elif getattr(args, "all_sessions", False):
         # Find all session IDs: JSONL files at root or directories
         session_ids = set()
@@ -645,7 +662,7 @@ def cmd_load(args, conn: sqlite3.Connection) -> None:
             load_session(conn, sid, transcripts_dir, do_redact)
         # Parse orchestration log once
         if session_ids:
-            _parse_orchestration_log(conn, "local")
+            _parse_orchestration_log(conn, "local", do_redact)
     else:
         print("Error: specify --session <id> or --all-sessions", file=sys.stderr)
         sys.exit(1)
@@ -1133,17 +1150,6 @@ def cmd_report(args, conn: sqlite3.Connection) -> None:
                 + " — check agent definition."
             )
 
-    # 4. Riko/Senku/Lawliet with no MCP invocations
-    graph_agents = {"Riko", "Senku", "Lawliet"}
-    for ag in graph_agents:
-        if ag in used_tools_by_agent:
-            mcp_used = {t for t in used_tools_by_agent[ag] if t.startswith("mcp__")}
-            if not mcp_used:
-                opportunities.append(
-                    f"- **{ag}** has zero `mcp__*` invocations: not using graph/personal-kb. "
-                    f"Check if graphify MCP server is running."
-                )
-
     # 5. Model mismatch
     declared_models = _parse_agent_models(agents_dir)
     model_q = (
@@ -1175,38 +1181,6 @@ def cmd_report(args, conn: sqlite3.Connection) -> None:
     # 6. M4c: hook event insights
     opportunities.extend(_hook_event_insights(conn))
 
-    # ---- Suppressed findings collector ----
-    suppressed_findings: list[str] = []
-
-    # 7. Fan-out whitelist (#4): suppress "zero MCP calls" Riko findings
-    #    if ALL dispatch descriptions match a whitelist of benign fan-out patterns.
-    FAN_OUT_WHITELIST = [
-        re.compile(r"Semantic extract chunk \d+", re.I),
-        re.compile(r"literal-text probe", re.I),
-    ]
-
-    def _matches_whitelist(desc: str) -> bool:
-        return any(p.search(desc or "") for p in FAN_OUT_WHITELIST)
-
-    # Re-evaluate Riko zero-MCP finding with whitelist suppression
-    if "Riko" in used_tools_by_agent:
-        mcp_used_riko = {t for t in used_tools_by_agent["Riko"] if t.startswith("mcp__")}
-        if not mcp_used_riko:
-            # Check if all Riko dispatches match the whitelist
-            riko_descs = conn.execute(
-                "SELECT description FROM subagents WHERE agent_type LIKE '%Riko%' AND description IS NOT NULL"
-            ).fetchall()
-            if riko_descs and all(_matches_whitelist(r["description"]) for r in riko_descs):
-                # Remove the Riko zero-MCP finding that was added in heuristic 4 above
-                opportunities[:] = [
-                    o for o in opportunities
-                    if "**Riko** has zero `mcp__*` invocations" not in o
-                ]
-                suppressed_findings.append(
-                    "- **Riko** zero-MCP finding suppressed: all dispatches matched fan-out whitelist "
-                    f"({len(riko_descs)} dispatch(es))."
-                )
-
     # 8a. Orchestrator IO volume (#8a)
     orch_io_q = (
         "SELECT COUNT(*) AS n FROM events "
@@ -1234,46 +1208,6 @@ def cmd_report(args, conn: sqlite3.Connection) -> None:
                    f"excessive context replay — split into sub-phases or delegate earlier.")
         )
 
-    # 8b. MCP-skipping per task type (#8b)
-    arch_re = re.compile(r"architecture|map|cross-cutting|structure|graph", re.I)
-    arch_dispatches = conn.execute(
-        "SELECT agent_id, description FROM subagents "
-        "WHERE agent_type LIKE '%Riko%' AND description IS NOT NULL"
-    ).fetchall()
-    for row in arch_dispatches:
-        if not arch_re.search(row["description"] or ""):
-            continue
-        # Check if this specific subagent used any mcp__ tool
-        mcp_count = conn.execute(
-            "SELECT COUNT(*) AS n FROM events "
-            "WHERE agent_id = ? AND tool_name LIKE 'mcp__%'",
-            (row["agent_id"],)
-        ).fetchone()["n"]
-        if mcp_count == 0 and not _matches_whitelist(row["description"]):
-            opportunities.append(
-                yellow(f"- **Riko** dispatch matching architecture/graph pattern made zero MCP calls: "
-                       f"\"{(row['description'] or '')[:80]}\". "
-                       f"Use graphify tools for structural exploration.")
-            )
-
-    # 8c. decision-NULL regression guard (#8c)
-    decision_not_null = conn.execute(
-        "SELECT COUNT(*) AS n FROM events WHERE decision IS NOT NULL"
-    ).fetchone()["n"]
-    # Check for PreToolUse events — column may not exist in older DBs
-    try:
-        pre_tool_use_count = conn.execute(
-            "SELECT COUNT(*) AS n FROM events WHERE hook_event = 'PreToolUse'"
-        ).fetchone()["n"]
-    except Exception:
-        pre_tool_use_count = 0
-    if decision_not_null == 0 and pre_tool_use_count > 0:
-        opportunities.append(
-            red("- **Observability regression**: `decision` column is 100% NULL despite "
-                f"{pre_tool_use_count} PreToolUse event(s). "
-                "Check `hooks/scripts/log-event.py:94-107`.")
-        )
-
     # 8d. iterations-empty regression guard (#8d)
     iter_count = conn.execute("SELECT COUNT(*) AS n FROM iterations").fetchone()["n"]
     dispatch_count = conn.execute("SELECT COUNT(*) AS n FROM subagents").fetchone()["n"]
@@ -1291,12 +1225,6 @@ def cmd_report(args, conn: sqlite3.Connection) -> None:
         sections.append(all_ops + "\n" + summary + "\n")
     else:
         sections.append(green("_No improvement opportunities detected._") + "\n")
-
-    # ---- Suppressed findings ----
-    if suppressed_findings:
-        sections.append("## Suppressed Findings\n")
-        sections.append("_The following findings were detected but suppressed by whitelist rules:_\n")
-        sections.append("\n".join(suppressed_findings) + "\n")
 
     # ---- Assemble report (terminal version with ANSI) ----
     report_terminal = "\n".join(sections)
@@ -1623,7 +1551,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_load.add_argument(
         "--redact",
         action="store_true",
-        help="Mask credential patterns (AWS keys, OpenAI keys, GitHub PATs) before storing.",
+        help="Mask known key formats and values named like password, secret or token before storing. Best effort.",
     )
     p_load.add_argument(
         "--stats",
@@ -1674,6 +1602,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    os.umask(0o077)  # reports and exports quote the transcripts too
+    if DEFAULT_DB.parent.is_dir():
+        with contextlib.suppress(OSError):
+            DEFAULT_DB.parent.chmod(0o700)  # covers files that an earlier version wrote
     parser = build_parser()
     args = parser.parse_args()
 

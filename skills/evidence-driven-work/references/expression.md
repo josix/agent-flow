@@ -1,20 +1,33 @@
 # Expression
 
-Write for a human who has not been watching.
+Templates for sections 7 and 8 of the skill. Write for a human who has not been watching.
 
-## At-a-glance checklist
+## First line
 
-- [ ] Outcome in the first line, including any caveat (done / done with caveats / not done)
-- [ ] Background, what changed, purpose, impact all present
-- [ ] Each claim has real evidence
-- [ ] Domain terms explained on first use; no private shorthand
-- [ ] Table only where something is compared
-- [ ] Nothing the reader does not need
-- [ ] Level of detail fits the audience and venue
-- [ ] Reviews: one line per finding at `file:line`, no praise section unless asked
-- [ ] Pages: no decoration doing the work of content; cut ornament, not context or numbers
+The first line of a completion report is one of these. This is the only list; other files refer to it.
 
-## Narrative report template
+| First line | When |
+|---|---|
+| **Done** | The work is finished and its checks passed. For a report-only run: the report is written |
+| **Done with caveats**, naming each | Checks passed, but the reader should know something first, e.g. "Done, but the security reviewer did not run". Also when the user accepted open findings |
+| **Implemented, not verified**, with the reason | The change is made, but the checks did not prove that it works, e.g. "Implemented, not verified: the tests could not run, requires-python >=3.10 but Python is 3.9" |
+| **Not done**, with the reason | Anything else, e.g. stopped at the review cap with 2 open findings, or a report with empty sections |
+
+A reader who stops after this line must not come away thinking that something was checked when it wasn't.
+
+## Completion report
+
+1. The first line.
+2. What changed (links, hashes).
+3. What was deliberately left alone, and why.
+4. Side effects.
+5. What is pending.
+
+In `/orchestrate`, add the background and purpose, each check with its exact command and result, and the Intent Ledger. `<orchestration-complete>TASK VERIFIED</orchestration-complete>` follows only when the run was verified, that is `complete` with a passed re-check. In every other case leave it out, because it tells the user that the work was checked.
+
+Subagents whose output is parsed (Lawliet, Alphonse) don't use this template: their verdict and check lines keep the exact form and position their agent definition gives them, and the narrative goes in the prose around them.
+
+## Narrative report
 
 ```
 Headline: <outcome in one sentence>
@@ -26,31 +39,7 @@ Terms: <only terms the reader may not know>
 Pending: <what remains>
 ```
 
-## Plain-session completion report
-
-1. Done or not done.
-2. What changed (links, hashes).
-3. What was deliberately left alone, and why.
-4. Side effects.
-5. What is pending.
-
-Inside `/orchestrate`, the orchestrator's Phase 6 report uses this shape: outcome first, then background, what changed, impact and purpose, evidence with exact identifiers, terms explained, and what was not done and why. The Intent Ledger and completion promise remain required. The report goes to the user inline; the ~3000-character report-length rule is for subagent reports, not this one.
-
-The first line is one of: done; done with caveats, naming them (e.g. "Done, but the test suite never ran: ENVIRONMENT_BLOCKED on requires-python >=3.10"); or not done (e.g. stopped at the review cap with N open findings). A reader who stops after line one must not miss a caveat.
-
-Subagents whose output is parsed (Lawliet, Alphonse) don't use this template: their verdict and gate lines keep the exact form and position their agent definition gives them (the verdict comes last), and the narrative goes in the prose around them.
-
-## External-write protocol
-
-For messages, comments, descriptions and publishing: draft, show the draft, send after explicit confirmation, and follow standing instructions. Local edits go ahead without asking. If a decision changes, update every artifact recording it in the same turn.
-
-## Reviews and findings
-
-One line per finding, anchored at `file:line`; group findings only when grouping helps the reader act. Leave out "what's already good" sections unless asked, decorative emoji headers, restated context, and long per-item rationale. End with at most one short question.
-
-## Pages and proposals
-
-Use a plain document layout: headings, short bullets, and tables for real comparisons. Leave out decorative pills, cards and stat tiles, and long verdict paragraphs. Cut ornament and repetition, not context or numbers: a proposal still carries its full case, in this shape:
+## Proposal
 
 ```
 背景 Background: <the situation>
@@ -58,10 +47,6 @@ Use a plain document layout: headings, short bullets, and tables for real compar
 解方 Solution: <what we will do>
 指標 Metrics: <current → target → how it is measured>
 ```
-
-## Slogans and length
-
-A slogan does not replace the story. A one-line answer is right when requested or when the venue wants a one-line impact. Otherwise let relevance set the length.
 
 ## Before / after
 

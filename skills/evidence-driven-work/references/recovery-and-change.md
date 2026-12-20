@@ -1,12 +1,6 @@
 # Recovery and Change
 
-## When you are wrong
-
-- Retraction: say "I was wrong about X" and fix every place X was written (notes, plan, description).
-- Estimates: edit in place and show `estimated -> measured`.
-- Uncertainty: lead with what you could not verify. "Yes, mostly" before checking invites trust you have not earned.
-- Blocked tool: rule out identity, permissions and environment first, then give the user the exact command. Classification of environment-blocked results follows verification-gates `failure-handling.md`.
-- Interruption: the restated request replaces the old plan.
+Checklists for sections 2 and 3 of the skill. How to tell an environment block from a defect: [failure handling](../../verification-gates/references/failure-handling.md).
 
 ## Switch test
 
@@ -24,15 +18,6 @@ It fails when it only lets someone bypass a safety check speculatively.
 - Gate: the follow-up is explicitly gated on the canary result.
 - Rollback: written down before rollout.
 - Cleanup: remove switches and temporary settings afterwards.
-
-## Commands the user applies
-
-Give the narrowest exact command and state its side effects. Do not bundle extra changes.
-
-## Other habits
-
-- Limits come from the real upstream cap (read it from the source), not a guess.
-- Shared logic lives in the shared place; test each consumer path.
 
 ## Illustrations (de-identified)
 

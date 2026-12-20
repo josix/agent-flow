@@ -1,37 +1,15 @@
 #!/bin/bash
 
 # Agent Flow - Research Report Compilation Script
-# Rewrites section content into an existing research report artifact
-# Following compile-deep-dive.sh patterns for atomic file operations
+# Merges section content into an existing research report.
+# The file is edited in place: only the sections passed on this call change, so
+# nothing else in the report can be lost.
 
 set -euo pipefail
 
-# Temp file cleanup trap
-TEMP_FILE=""
-cleanup() {
-  [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]] && rm -f "$TEMP_FILE"
-  return 0
-}
+source "$(dirname "${BASH_SOURCE[0]}")/lib/state-file.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/report-sections.sh"
 trap cleanup EXIT
-
-# YAML escaping function to prevent injection
-escape_yaml() {
-  local s="$1"
-  s="${s//$'\n'/ }"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  echo "\"$s\""
-}
-
-# Undo escape_yaml on a value read back from the frontmatter, so a recompile
-# doesn't escape it a second time. \x01 stands in for an escaped backslash.
-unescape_yaml() {
-  local s="$1"
-  s="${s//\\\\/$'\x01'}"
-  s="${s//\\\"/\"}"
-  s="${s//$'\x01'/\\}"
-  printf '%s' "$s"
-}
 
 # Check whether a section value is empty or still a stub placeholder.
 # Matches only when the trimmed content is exactly the stub string
@@ -45,13 +23,16 @@ is_stub_or_empty() {
   [[ -z "$val" || "$val" == "_pending..._" || "$val" == "_N/A — exploratory_" ]]
 }
 
-# Default values
+# Section headings in file order
+SECTION_ORDER="Summary|Findings|Plan / Recommendations|Open Questions|Sources & Evidence"
+
+# Default values; SEC_* are filled by take_section
 REPORT_PATH=""
-SUMMARY=""
-FINDINGS=""
-PLAN=""
-OPEN_QUESTIONS=""
-SOURCES=""
+SEC_summary=""
+SEC_findings=""
+SEC_plan=""
+SEC_open_questions=""
+SEC_sources=""
 MARK_COMPLETE=false
 
 # Print usage
@@ -69,12 +50,16 @@ OPTIONS:
   --plan <text>           Plan / Recommendations section content
   --open-questions <text> Open Questions section content
   --sources <text>        Sources & Evidence section content
+  --<section>-file <path> Read that section from a file instead, for example
+                          --findings-file notes.md. Use this for markdown.
   --mark-complete         Mark report as complete (validates required sections)
   -h, --help              Show this help message
 
 DESCRIPTION:
   Compiles findings into an existing research report artifact.
-  Preserves goal/scope/generated from existing frontmatter.
+  Only the sections you pass are replaced; everything else in the file is
+  kept. An empty value also keeps the existing section. A section runs to the
+  next report heading, so it may contain its own "## " headings.
   With --mark-complete, validates that required sections are filled.
 
 EXAMPLES:
@@ -89,6 +74,24 @@ EXAMPLES:
     --plan "..." \
     --mark-complete
 HELP_EOF
+}
+
+# Print $DOC with the status fields and the "> Updated:" line set.
+# The path goes through the environment because awk -v would read backslashes
+# in it as escapes.
+set_status() {
+  REPORT_PATH="$REPORT_PATH" awk -v status="$1" -v synthesis="$2" -v ts="$3" '
+    NR == 1 { front = 1; print; next }
+    front && $0 == "---" { front = 0; if (!seen) print "status: \"" status "\""; print; next }
+    front && /^status:/ { seen = 1; print "status: \"" status "\""; next }
+    front && /^report_path:/ { print "report_path: \"" ENVIRON["REPORT_PATH"] "\""; next }
+    front && /^  exploration:/ { print "  exploration: complete"; next }
+    front && /^  synthesis:/ { print "  synthesis: " synthesis; next }
+    !front && /^## / { body = 1 }
+    !front && !body && /^> Updated:/ { next }
+    { print }
+    !front && !body && /^> Generated:/ { print "> Updated: " ts }
+  ' <(printf '%s\n' "$DOC")
 }
 
 # Parse arguments
@@ -106,44 +109,9 @@ while [[ $# -gt 0 ]]; do
       REPORT_PATH="$2"
       shift 2
       ;;
-    --summary)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --summary requires an argument" >&2
-        exit 1
-      fi
-      SUMMARY="$2"
-      shift 2
-      ;;
-    --findings)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --findings requires an argument" >&2
-        exit 1
-      fi
-      FINDINGS="$2"
-      shift 2
-      ;;
-    --plan)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --plan requires an argument" >&2
-        exit 1
-      fi
-      PLAN="$2"
-      shift 2
-      ;;
-    --open-questions)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --open-questions requires an argument" >&2
-        exit 1
-      fi
-      OPEN_QUESTIONS="$2"
-      shift 2
-      ;;
-    --sources)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --sources requires an argument" >&2
-        exit 1
-      fi
-      SOURCES="$2"
+    --summary|--findings|--plan|--open-questions|--sources|\
+    --summary-file|--findings-file|--plan-file|--open-questions-file|--sources-file)
+      take_section "$@"
       shift 2
       ;;
     --mark-complete)
@@ -181,173 +149,51 @@ if [[ ! -f "$REPORT_PATH" ]]; then
   exit 1
 fi
 
-# Get current timestamp
+check_document "$REPORT_PATH"
+
 TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DOC=$(cat "$REPORT_PATH")
+CURRENT_SCOPE=$(fm_value "$REPORT_PATH" scope)
+CURRENT_SCOPE="${CURRENT_SCOPE:-research}"
 
-# Read current frontmatter values (preserve goal/scope/generated)
-CURRENT_GOAL=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$REPORT_PATH" | grep '^goal:' | sed 's/^goal: *//' | sed 's/^"//; s/"$//' || echo "")
-CURRENT_GOAL=$(unescape_yaml "$CURRENT_GOAL")
-CURRENT_SCOPE=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$REPORT_PATH" | grep '^scope:' | sed 's/^scope: *//' | tr -d '"' || echo "research")
-CURRENT_GENERATED=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$REPORT_PATH" | grep '^generated:' | sed 's/^generated: *//' | tr -d '"' || echo "")
-
-# If new section content not provided, read existing section content from file
-read_section() {
-  local header="$1"
-  # Extract content between this header and the next ## header (or end of file)
-  # Strip leading/trailing blank lines via awk
-  awk -v h="## ${header}" '
-    $0==h{found=1; next}
-    found && /^## /{exit}
-    found{lines[++n]=$0}
-    END{
-      # trim leading blank lines
-      start=1
-      while(start<=n && lines[start]~/^[[:space:]]*$/) start++
-      # trim trailing blank lines
-      end=n
-      while(end>=start && lines[end]~/^[[:space:]]*$/) end--
-      for(i=start;i<=end;i++) print lines[i]
-    }
-  ' "$REPORT_PATH"
+# Replace a section only when new content was given
+update_section() {
+  if [[ -n "$2" ]]; then DOC=$(set_section "$1" "$2"); fi
 }
+update_section "Summary" "$SEC_summary"
+update_section "Findings" "$SEC_findings"
+update_section "Plan / Recommendations" "$SEC_plan"
+update_section "Open Questions" "$SEC_open_questions"
+update_section "Sources & Evidence" "$SEC_sources"
 
-EFFECTIVE_SUMMARY="${SUMMARY}"
-EFFECTIVE_FINDINGS="${FINDINGS}"
-EFFECTIVE_PLAN="${PLAN}"
-EFFECTIVE_OPEN_QUESTIONS="${OPEN_QUESTIONS}"
-EFFECTIVE_SOURCES="${SOURCES}"
-
-# If not provided, pull existing content from file
-if [[ -z "$EFFECTIVE_SUMMARY" ]]; then
-  EFFECTIVE_SUMMARY=$(read_section "Summary")
-fi
-if [[ -z "$EFFECTIVE_FINDINGS" ]]; then
-  EFFECTIVE_FINDINGS=$(read_section "Findings")
-fi
-if [[ -z "$EFFECTIVE_PLAN" ]]; then
-  EFFECTIVE_PLAN=$(read_section "Plan / Recommendations")
-fi
-if [[ -z "$EFFECTIVE_OPEN_QUESTIONS" ]]; then
-  EFFECTIVE_OPEN_QUESTIONS=$(read_section "Open Questions")
-fi
-if [[ -z "$EFFECTIVE_SOURCES" ]]; then
-  EFFECTIVE_SOURCES=$(read_section "Sources & Evidence")
-fi
+STATUS="synthesis"
+SYNTHESIS_STATUS="in_progress"
 
 # Structural completeness gate for --mark-complete
 if [[ "$MARK_COMPLETE" == true ]]; then
-  if is_stub_or_empty "$EFFECTIVE_SUMMARY"; then
-    echo "Error: --mark-complete requires a non-empty Summary section" >&2
-    exit 1
-  fi
-  if is_stub_or_empty "$EFFECTIVE_FINDINGS"; then
-    echo "Error: --mark-complete requires a non-empty Findings section" >&2
-    exit 1
-  fi
+  STATUS="complete"
+  SYNTHESIS_STATUS="complete"
+  for SECTION in "Summary" "Findings"; do
+    if is_stub_or_empty "$(get_section "$SECTION")"; then
+      echo "Error: --mark-complete requires a non-empty $SECTION section" >&2
+      exit 1
+    fi
+  done
   # Plan required only for scope=research; exploratory renders N/A
-  if [[ "$CURRENT_SCOPE" == "research" ]]; then
-    if is_stub_or_empty "$EFFECTIVE_PLAN"; then
+  if is_stub_or_empty "$(get_section "Plan / Recommendations")"; then
+    if [[ "$CURRENT_SCOPE" == "research" ]]; then
       echo "Error: --mark-complete requires a non-empty Plan / Recommendations section for scope=research" >&2
       exit 1
     fi
-  else
-    # exploratory: if Plan is empty/stub, render as N/A
-    if is_stub_or_empty "$EFFECTIVE_PLAN"; then
-      EFFECTIVE_PLAN="_N/A — exploratory_"
-    fi
+    update_section "Plan / Recommendations" "_N/A — exploratory_"
   fi
 fi
 
-# Determine status
-if [[ "$MARK_COMPLETE" == true ]]; then
-  STATUS="complete"
-  EXPLORATION_STATUS="complete"
-  SYNTHESIS_STATUS="complete"
-else
-  STATUS="synthesis"
-  EXPLORATION_STATUS="complete"
-  SYNTHESIS_STATUS="in_progress"
-fi
+DOC=$(set_status "$STATUS" "$SYNTHESIS_STATUS" "$TIMESTAMP")
 
-# Escape goal for YAML
-GOAL_YAML=$(escape_yaml "$CURRENT_GOAL")
-
-TEMP_FILE="${REPORT_PATH}.tmp.$$"
-
-cat > "$TEMP_FILE" << EOF
----
-generated: "$CURRENT_GENERATED"
-goal: $GOAL_YAML
-scope: "$CURRENT_SCOPE"
-report_path: "$REPORT_PATH"
-status: "$STATUS"
-phases:
-  exploration: $EXPLORATION_STATUS
-  synthesis: $SYNTHESIS_STATUS
----
-
-# Research Report
-
-> Generated: $CURRENT_GENERATED
-> Updated: $TIMESTAMP
-> Goal: $CURRENT_GOAL
-> Scope: $CURRENT_SCOPE
-
-## Summary
-EOF
-
-if [[ -n "$EFFECTIVE_SUMMARY" ]]; then
-  echo "$EFFECTIVE_SUMMARY" >> "$TEMP_FILE"
-else
-  echo "_pending..._" >> "$TEMP_FILE"
-fi
-
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Findings
-EOF
-
-if [[ -n "$EFFECTIVE_FINDINGS" ]]; then
-  echo "$EFFECTIVE_FINDINGS" >> "$TEMP_FILE"
-else
-  echo "_pending..._" >> "$TEMP_FILE"
-fi
-
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Plan / Recommendations
-EOF
-
-if [[ -n "$EFFECTIVE_PLAN" ]]; then
-  echo "$EFFECTIVE_PLAN" >> "$TEMP_FILE"
-else
-  echo "_pending..._" >> "$TEMP_FILE"
-fi
-
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Open Questions
-EOF
-
-if [[ -n "$EFFECTIVE_OPEN_QUESTIONS" ]]; then
-  echo "$EFFECTIVE_OPEN_QUESTIONS" >> "$TEMP_FILE"
-else
-  echo "_pending..._" >> "$TEMP_FILE"
-fi
-
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Sources & Evidence
-EOF
-
-if [[ -n "$EFFECTIVE_SOURCES" ]]; then
-  echo "$EFFECTIVE_SOURCES" >> "$TEMP_FILE"
-else
-  echo "_pending..._" >> "$TEMP_FILE"
-fi
-
-# Atomically move temp file to final location
-mv "$TEMP_FILE" "$REPORT_PATH"
+begin_write "$REPORT_PATH"
+printf '%s\n' "$DOC" > "$TEMP_FILE"
+commit_write "$REPORT_PATH"
 
 echo "Research report compiled."
 echo "  Report Path: $REPORT_PATH"

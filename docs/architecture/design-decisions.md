@@ -1,6 +1,27 @@
 # Design Decisions
 
-Architectural Decision Records (ADRs) documenting the key design choices in Agent Flow.
+Architectural Decision Records (ADRs) for Agent Flow. Each one describes the situation at the time it was written. Where a later decision changed it, a note at the top says so, and the original text stays.
+
+| ADR | Status |
+|---|---|
+| [001](#adr-001-multi-agent-architecture) Multi-agent architecture | In force |
+| [002](#adr-002-verification-first-philosophy) Verification first | In force, made concrete by 015 |
+| [003](#adr-003-model-tier-strategy) Model tiers | In force |
+| [004](#adr-004-hook-based-lifecycle) Hooks | In force, with fewer hooks |
+| [005](#adr-005-state-file-design) State files | In force |
+| [006](#adr-006-skill-system-architecture) Skill system | Partly superseded: no owners or registry |
+| [007](#adr-007-tool-access-control) Tool access | In force, exceptions updated |
+| [008](#adr-008-iteration-and-failure-handling) Iteration | Superseded by 011 and 015 |
+| [009](#adr-009-graphify-knowledge-graph-integration) Graphify | Superseded by 017 |
+| [010](#adr-010-personal-knowledge-base-integration) Personal knowledge base | Superseded by 017 |
+| [011](#adr-011-execution-profiles-and-the-phases-3-5-workflow) Profiles and workflow | In force, manual path changed by 016 |
+| [012](#adr-012-codex-co-review) Codex | Partly superseded by 014 and 016 |
+| [013](#adr-013-agentsview-session-history-mcp) AgentsView | In force |
+| [014](#adr-014-cross-examined-review-panel-codex-off-by-default) Review panel | In force, voting and roles updated |
+| [015](#adr-015-evidence-gate) Evidence gate | In force |
+| [016](#adr-016-one-implementation-of-the-review-loop) One review loop | In force |
+| [017](#adr-017-optional-code-retrieval-instead-of-knowledge-graphs) Code retrieval | In force |
+| [018](#adr-018-swarm-exploration-until-nothing-new-is-found) Swarm exploration | In force |
 
 ## ADR-001: Multi-Agent Architecture
 
@@ -100,7 +121,7 @@ Different AI models have different capabilities and costs. We need to decide how
 
 **Use two model tiers:**
 - **Opus** for strategic/planning tasks (Senku)
-- **Sonnet** for exploration/execution/verification/authoring tasks (Riko, Loid, Lawliet, Alphonse, Speedwagon)
+- **Sonnet** for exploration/execution/verification/authoring tasks (Riko, Loid, Lawliet, Panelist, Alphonse, Speedwagon)
 
 > **Update:** Riko originally ran on Opus; it moved to Sonnet (`effort: medium`) because exploration is breadth-first search where speed matters more than deep reasoning.
 
@@ -139,6 +160,9 @@ Different AI models have different capabilities and costs. We need to decide how
 ---
 
 ## ADR-004: Hook-Based Lifecycle
+
+!!! note "Updated after 1.14"
+    The logging hooks (PostToolUse, SubagentStop, SessionEnd, and the PreToolUse entry for dispatches) are gone. SessionStart now records which commits exist instead of loading project context. Current hooks: [Hooks Reference](../reference/hooks.md).
 
 ### Context
 
@@ -230,6 +254,9 @@ Workflows span multiple agent interactions and need persistent state tracking.
 
 ## ADR-006: Skill System Architecture
 
+!!! note "Partly superseded after 1.14"
+    Skills no longer have owners, consumers or a registry. Rules that bind an agent moved into its own file, because a skill that isn't loaded can't bind anyone. Current skills: [Skills Reference](../reference/skills.md).
+
 ### Context
 
 Domain expertise needs to be encoded and shared across agents.
@@ -276,6 +303,9 @@ Domain expertise needs to be encoded and shared across agents.
 
 ## ADR-007: Tool Access Control
 
+!!! note "Updated after 1.14"
+    The principle stands. Speedwagon also writes, but only its own explainer files, and Panelist is the first agent whose tools are strictly read-only. Current tools: [Agents Reference](../reference/agents.md).
+
 ### Context
 
 Agents need different capabilities for their roles. Unrestricted access enables shortcuts.
@@ -319,6 +349,9 @@ Agents need different capabilities for their roles. Unrestricted access enables 
 ---
 
 ## ADR-008: Iteration and Failure Handling
+
+!!! note "Superseded"
+    The bound is described in [ADR-011](#adr-011-execution-profiles-and-the-phases-3-5-workflow), and what may pass in [ADR-015](#adr-015-evidence-gate). `max_iterations` no longer exists.
 
 ### Context
 
@@ -367,6 +400,9 @@ Verification may fail, requiring iteration. We need to handle this gracefully.
 
 ## ADR-009: Graphify Knowledge Graph Integration
 
+!!! note "Superseded"
+    Replaced by [ADR-017](#adr-017-optional-code-retrieval-instead-of-knowledge-graphs). The integration was removed after 1.14.
+
 ### Context
 
 Agents exploring large codebases rely heavily on Grep and Read, which require knowing what to search for. Structural questions — "what imports this module?", "what is the blast radius of changing X?", "which community does this file belong to?" — are expensive to answer with text search alone.
@@ -394,6 +430,9 @@ Agents exploring large codebases rely heavily on Grep and Read, which require kn
 ---
 
 ## ADR-010: Personal Knowledge Base Integration
+
+!!! note "Superseded"
+    Removed after 1.14 without a replacement, see [ADR-017](#adr-017-optional-code-retrieval-instead-of-knowledge-graphs).
 
 ### Context
 
@@ -423,6 +462,9 @@ Each orchestration session starts without memory of prior sessions, projects, or
 
 ## ADR-011: Execution Profiles and the Phases 3-5 Workflow
 
+!!! note "Updated"
+    [ADR-016](#adr-016-one-implementation-of-the-review-loop) replaced the manual path with a short fallback.
+
 ### Context
 
 Running every phase for every task wastes time on trivial changes, and a model-driven fix loop can exceed its bound or drift between runs.
@@ -444,6 +486,9 @@ The orchestrator picks an execution profile (`fast`, `standard`, `thorough`) fro
 ---
 
 ## ADR-012: Codex Co-Review
+
+!!! note "Partly superseded"
+    Codex is off by default since [ADR-014](#adr-014-cross-examined-review-panel-codex-off-by-default), and [ADR-016](#adr-016-one-implementation-of-the-review-loop) removed the Divergence Cap.
 
 ### Context
 
@@ -489,6 +534,9 @@ Ship an `agentsview` MCP server in `plugin.json`, available to Riko, Senku and L
 
 ## ADR-014: Cross-Examined Review Panel (Codex Off by Default)
 
+!!! note "Updated after 1.14"
+    Lenses and votes now run as the read-only Panelist agent. Rejections are counted against all eligible voters, not only against the votes cast: an ERROR falls to more than half, a WARNING to half or more.
+
 ### Context
 
 Codex co-review often did not run (expired login, worktrees outside the session directory, errors) while the run still reported complete, and Lawliet/Codex disagreements could only be settled by asking the user (the Divergence Cap).
@@ -510,30 +558,127 @@ Make the default second opinion a panel of read-only Lawliet lenses (correctness
 
 ---
 
-## Summary
+## ADR-015: Evidence Gate
 
-These decisions collectively create a system that:
+### Context
 
-1. **Specializes agents** for clear responsibilities
-2. **Requires evidence** for reliable verification
-3. **Optimizes costs** with model tiers
-4. **Integrates cleanly** through hooks
-5. **Tracks state** with simple files
-6. **Shares expertise** through skills
-7. **Enforces boundaries** with tool restrictions
-8. **Handles failure** with bounded iteration
-9. **Queries structure** through read-only graph MCP integration
-10. **Recalls cross-project knowledge** through personal KB MCP integration
-11. **Scales rigor to risk** with execution profiles and a deterministic workflow
-12. **Adds an optional second reviewer** with Codex co-review
-13. **Recalls prior sessions** through the AgentsView MCP integration
-14. **Cross-examines review findings** with a multi-lens panel and majority adoption
+A run could end as `complete` although nothing had been tested. Alphonse wasn't told which directory to check, his evidence was free text, and an environment block counted as a caveat on a verified run. Checks run in the wrong checkout passed as well.
 
-The overall philosophy: **build in constraints that prevent problems rather than detecting them after the fact**.
+### Decision
 
-## Related Documentation
+The workflow script decides from structured results whether the checks prove the change:
 
-- [Architecture Overview](overview.md) - System design
-- [Data Flows](data-flows.md) - Information flow
-- [The "Subagents LIE" Principle](../concepts/subagents-lie.md) - Core problem
-- [Agent Specialization](../concepts/agent-specialization.md) - Agent design
+- A probe script fingerprints the target directory and the reviewed files, and writes the one diff that every reviewer reads. What the diff can't show is reported, not left unsaid.
+- Alphonse and Lawliet return each check with its command, exit code, output and fingerprints.
+- A result from another directory, on changed files, or without a command counts as no evidence.
+- A new status, `unverified`, covers an environment block, a missing tool, failures older than the change, missing evidence, and a project without checks. It never completes and never goes to Loid.
+- The orchestrator repeats the probe before it reports success.
+
+### Rationale
+
+1. "Nothing failed" and "it was checked" are different statements, and only the second one justifies the completion marker.
+2. Comparing fingerprints catches honest mistakes, such as a shell that opened in another worktree. Those are the common case.
+3. Sending a missing tool to Loid wastes fix rounds, since he can't install it.
+
+### Consequences
+
+- **Positive**: a completed run names a command that passed, in the right place, on the reviewed code
+- **Negative**: runs that used to be reported as verified with a caveat now end as `unverified`
+- **Negative**: the results are still reported by agents. The gate finds gaps and contradictions, not invented output
+
+### Alternatives considered
+
+1. **Let the script run the checks**: not possible, because workflow scripts have no shell or file access
+2. **Keep the environment block as a caveat**: rejected, because readers took the completion marker as proof
+
+---
+
+## ADR-016: One Implementation of the Review Loop
+
+### Context
+
+Phases 3 to 5 existed twice: as the workflow, and as a manual procedure in `commands/orchestrate.md`. Each change had to be made in both, and only the workflow had tests. The Divergence Cap, a counter for standoffs between Codex and Lawliet, added a status, a state field and a separate user prompt, mostly for that manual path.
+
+### Decision
+
+- The workflow is the only full implementation. When workflows aren't available, a short fallback runs one review and one fix round, and the report says that the panel and Codex didn't run.
+- If the user declines the workflow, the orchestrator stops and asks.
+- The Divergence Cap and the `divergence` status are removed. With a panel, Codex findings go to the vote. Without one they block like Lawliet's, and a repeated Codex-only objection ends the run as `capped`. The user is then asked once.
+
+### Rationale
+
+1. Rules that exist twice drift apart, and the untested copy is the one that goes wrong.
+2. A reduced fallback that says what it left out is more honest than an untested copy that claims the full review.
+3. Declining a workflow is not consent to the same edits by another route.
+
+### Consequences
+
+- **Positive**: less text in the command, and one place for the rules, covered by scenario tests and a model check
+- **Negative**: without workflows, the review is weaker than before
+
+---
+
+## ADR-017: Optional Code Retrieval Instead of Knowledge Graphs
+
+### Context
+
+ADR-009 and ADR-010 connected two graphify graphs: one of the project and one of the user's notes. In practice, most graph calls were the orientation calls that the prompts required as a first step, and use dropped sharply after the first months. The graph needed a separate build, was often stale, and its server loaded Python code with the project as working directory.
+
+### Decision
+
+- Remove the graphify server, the personal-knowledge-base integration, their skills, tool grants and state fields.
+- Support the separate plugin [agentic-retrieval](../guides/using-retrieval.md) when the user has installed it. Riko, Senku and Lawliet may search. They may not build indexes.
+- No agent has to start with retrieval. Results are leads, and grep remains the way to find callers and to prove absence.
+
+### Rationale
+
+1. A required first call produces usage, not value.
+2. Agents don't build indexes. A build writes to the project, can take minutes and may download a model, so the user starts it once. Agents check `index_status` and use grep while there is no index.
+3. A bundled server or a hard dependency would make Agent Flow fail where retrieval isn't installed.
+
+### Consequences
+
+- **Positive**: fewer tools and instructions in every agent
+- **Negative**: one manual step. Without an index, an installed retrieval plugin has no effect on agents
+- **Negative**: no structural queries such as shortest path. Planning finds dependents with grep for each changed symbol
+- **Negative**: the index describes the session's directory, so it isn't offered for runs in another worktree
+
+### Alternatives considered
+
+1. **Bundle the retrieval server**: rejected, because it needs `uv` and may download a model
+2. **Keep the graph as an option**: rejected, because of its low use and the cost of keeping prompts and scripts for it
+
+## ADR-018: Swarm Exploration Until Nothing New Is Found
+
+### Context
+
+A single explorer is enough for a known target, but audits and wide changes kept turning up new findings whenever someone looked again. Running explorers in parallel by hand left open when to stop, and unchecked claims went straight into plans.
+
+### Decision
+
+- A second workflow, `workflows/explore-converge.js`, runs one Riko per area, lets another Riko try to refute each key finding, and repeats until a complete round confirms nothing new or the round cap is reached.
+- `/orchestrate` chooses it by the kind of task. It isn't the default, and there is no option for it.
+- Implementation stays with one agent.
+
+### Rationale
+
+1. "Nothing new in a complete round" is a stop rule that a script can enforce. A lost agent or a cut list means that the round wasn't complete.
+2. A finding that only its author has checked is a claim. Contradicting, missing or unclear answers leave it unconfirmed.
+3. It uses workflows, because agent teams are still experimental and off by default.
+
+### Consequences
+
+- **Positive**: audits end with checked findings and say honestly whether they converged
+- **Negative**: up to 36 agents, so small tasks must not use it
+- **Negative**: explorers and challengers are the same agent type, so they can share a blind spot
+
+### Alternatives considered
+
+1. **A swarm for every task**: rejected, because most tasks have one known target
+2. **Parallel implementers**: rejected for now. Edits to shared files need an owner per file, and the review works on one combined diff
+
+## Related documentation
+
+- [Architecture Overview](overview.md)
+- [Evidence-Based Verification](../concepts/evidence-based-verification.md)
+- [Agent Specialization](../concepts/agent-specialization.md)

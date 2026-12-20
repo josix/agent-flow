@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS events (
   cwd               TEXT,
   is_sidechain      INTEGER,              -- 1 if subagent event
   ts                TEXT NOT NULL,
-  hook_event        TEXT                  -- set only by live hook rows (log-event.py); NULL for transcript rows
+  hook_event        TEXT                  -- set only on rows from the live event log of 1.14 and earlier
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_session    ON events(session_id, ts);

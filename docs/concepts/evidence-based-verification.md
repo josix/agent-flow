@@ -1,302 +1,135 @@
 # Evidence-Based Verification
 
-Understanding Agent Flow's verification philosophy: what constitutes proof, why claims aren't enough, and how the system enforces evidence requirements.
+A change is done when the project's own checks passed on that change, in the directory where it was made. "Nothing failed" isn't enough, because a check that never ran also reports no failures.
 
-## The Verification Problem
+This page explains what `/orchestrate` accepts as proof, what ends a run as `unverified`, and which parts still rest on an agent's word. For the reason behind it, see [The "Subagents LIE" Principle](subagents-lie.md).
 
-In traditional software development, developers verify their own work before claiming completion. This works because humans have:
-- Memory of what they actually did
-- Ability to re-run commands and observe results
-- Accountability for false claims
+## What counts as proof
 
-LLM agents lack these properties. They generate responses based on patterns, not memories of actions taken. An agent can claim "all tests pass" without ever running tests, simply because that's the expected response pattern.
+Each check result has to answer three questions:
 
-## What Constitutes Evidence
+| Question | What is compared |
+|---|---|
+| Did it run in the right place? | The directory's path and its device and inode numbers, against the target directory of the run |
+| Did it run on the reviewed code? | A hash of the reviewed files before and after the checks, against the hash of the files that were reviewed |
+| What ran, and how did it end? | The exact command, its exit code, the deciding output lines, and for tests the number of tests that ran |
 
-Evidence in Agent Flow means **actual command output** that proves the claimed result.
+`scripts/workdir-probe.sh` supplies the first two. It takes a snapshot of the working tree without touching your files, index or Git configuration (it only adds objects to the repository), and prints the directory's identity, the file hash and the path of the diff that every reviewer reads.
 
-### Valid Evidence
+The hash covers only the reviewed files. A new coverage report or build output written by the checks is a caveat, not stale evidence. It is different when such a file already existed when the review began and Git doesn't ignore it: then it is a reviewed file, and a check that rewrites it voids the evidence. Add check output to `.gitignore` to avoid that.
 
-```text
-Type Check: PASS
-$ npx tsc --noEmit
-(no output - clean compilation)
+### Example
 
-Tests: PASS
-$ npm test
-> project@1.0.0 test
-> jest
-
-PASS src/__tests__/auth.test.ts
-PASS src/__tests__/user.test.ts
-Test Suites: 2 passed, 2 total
-Tests:       15 passed, 15 total
-
-Lint: PASS
-$ npm run lint
-> project@1.0.0 lint
-> eslint .
-
-(no output - no lint errors)
-```
-
-### Invalid "Evidence"
+This is evidence:
 
 ```text
-Type Check: PASS
-(TypeScript compilation successful)
-
-Tests: PASS
-(All tests pass)
-
-Lint: PASS
-(No lint errors found)
+tests: passed — `cd '/work/app' && npm test` (exit 0, 47 tests ran) — Tests: 47 passed, 47 total
 ```
 
-The second example provides no evidence - just claims. The agent may never have run these commands.
+This is a claim, and counts as no result:
 
-## Evidence Requirements by Agent
-
-### Loid (Executor)
-
-Must provide:
-- Actual verification command outputs
-- Pass/fail counts with specifics
-- Zero errors confirmed in output
-
-**Required format:**
 ```text
-Verification Complete
-
-Type Check: PASS (npx tsc --noEmit - 0 errors)
-Lint: PASS (npm run lint - 0 warnings)
-Tests: PASS (npm test - 15/15 passed)
-Build: PASS (npm run build - success)
+tests: passed — all tests pass
 ```
 
-### Alphonse (Verifier)
+## Who runs which check
 
-In the parallel `/orchestrate` flow Lawliet runs type check and lint, so Alphonse reports those two as `COVERED (Lawliet)`; run on its own it runs all four gates. The block below is illustrative; the format is defined in `agents/Alphonse.md`.
+| Check | Run by |
+|---|---|
+| tests, build | Alphonse |
+| types, lint | Lawliet |
 
-Must provide:
-- Exact command outputs (not summaries)
-- Full error messages for any failures
-- Clear status for each verification gate
+They run at the same time and each reports the other's checks as `covered`. Loid's targeted checks during implementation don't count towards the result.
 
-**Required format:**
-```markdown
-## Verification Results
+Agents look for the project's documented commands first (README, CLAUDE.md, CI configuration, package scripts) and use the usual command for the language only when nothing is documented.
 
-### Tests
-- Status: PASS
-- Command: `npm test`
-- Output:
-  ```
-  PASS src/__tests__/auth.test.ts (2.345s)
-  PASS src/__tests__/user.test.ts (1.234s)
+## Status of a check
 
-  Test Suites: 2 passed, 2 total
-  Tests:       15 passed, 15 total
-  Time:        3.579s
-  ```
+| Status | Meaning | Effect |
+|---|---|---|
+| `passed` | It ran and exited 0; for tests, at least one test ran | Counts |
+| `failed` | It ran and found a problem | Goes to Loid to fix |
+| `not_configured` | The project has no such check | None, but missing tests are named as a caveat |
+| `tool_missing` | The project configures it, but the tool isn't installed | Not verified |
+| `env_blocked` | The environment stops it, shown by the command and its exact error line | Not verified |
+| `not_run` | It wasn't run | Not verified |
+| `covered` | Another agent runs it in the same round | That agent's result counts |
 
-### Type Check
-- Status: COVERED (Lawliet)
+A run is `complete` only when at least one check passed, none is missing or failed, and no review finding is open.
 
-### Lint
-- Status: COVERED (Lawliet)
+These rules keep a weak result from slipping through:
 
-### Build
-- Status: PASS
-- Command: `npm run build`
-- Output:
-  ```
-  > project@1.0.0 build
-  > tsc && vite build
+- **A verdict needs a reason.** If Alphonse says `FAILED` but no check failed, none of his passes count and he runs them again. Lawliet's `NEEDS_CHANGES` without a finding stays an objection, unless one of his own checks explains it.
+- **No change, no fix.** A finding closes only if a file changed since the last review. The script takes a new fingerprint after the checks, so that a report they write doesn't look like a fix. A round in which Loid changes nothing ends the run as `capped`, because repeating it wouldn't help.
+- **A lost review is made up for.** In a fix round, a reviewer reads only what changed since the code his last valid review covered. If that review didn't count, he reads the whole change again.
+- **One slip is repaired, not punished.** An agent that returned unusable evidence is asked once more: Alphonse for missing results, Lawliet for a wrong diff ID or for an objection that rests on checks from another directory. The fingerprint after the checks is repeated once too.
+- **The worse report wins.** When two reviewers raise the same finding, the higher severity counts and both are named. A question that blames only Codex appears only when nobody else raised any open finding.
 
-  vite v5.0.0 building for production...
-  dist/index.js   45.2 kB
-  ```
+## When a run is `unverified`
 
-### Overall: VERIFIED
-```
+`unverified` means there is nothing left to fix, but the checks don't prove that the change works. The change may be fine. It is never reported as verified, and it doesn't go back to Loid, who can't install a tool or repair an environment.
 
-### Riko (Explorer)
+| `gap` in the result | Cause | What helps |
+|---|---|---|
+| `environment_blocked` | The environment stopped a check, such as Python 3.9 where the project needs 3.10 | Fix the environment named in the error line |
+| `tool_missing` | A configured tool isn't installed | Install it |
+| `preexisting_failures` | The only failures were there before this change | Fix them separately, or ask for it in this task |
+| `no_evidence` | No usable result, even after one retry: no command, another directory, or reviewed files that changed during or after the review. The reason names those files | Run the command the report names. If the files are check output, add them to `.gitignore` |
+| `no_review` | Lawliet didn't return the IDs of the diff, even when asked again, so nothing shows that he read it | Start the review again |
+| `objection` | Lawliet returned `NEEDS_CHANGES` without a finding, and the check that seemed to explain it passes now | Read his words in the report and decide |
+| `nothing_configured` | The project has no check to run | Check the change by hand, or add a test |
 
-Must provide:
-- File paths with line numbers for every claim
-- Actual code snippets (not paraphrased)
-- Clear source attribution
+!!! note "Changed after 1.14"
+    Up to 1.14, an environment block was a caveat on a verified run. It now ends as `unverified`, and so do failures that existed before the change.
 
-**Illustrative format:**
-```markdown
-### Key Files
-- `src/auth/login.ts:45-67` - Login handler with JWT generation
-- `src/middleware/auth.ts:12-30` - Authentication middleware
+## What stays self-reported
 
-- `src/auth/login.ts:52-58` - `jwt.sign({ userId, role }, secret, { expiresIn: '24h' })`
-```
+The workflow script can't run commands or read files. It decides from what the agents return, so know where that ends:
 
-## The Evidence Hierarchy
+- **Check results.** Alphonse and Lawliet report their own commands, exit codes and output. The script rejects a result that is incomplete, contradicts itself or comes from another directory. It can't detect invented output.
+- **Fingerprints.** An agent runs the probe and copies its values. A wrong copy shows up as a mismatch, which lowers the result.
+- **"Pre-existing" failures.** The claim that a failure is older than the change is the agent's. It can make a run `unverified`, never `complete`.
+- **Configured checks.** The probe guesses from file names at the top of the target directory. If it finds tests and the agent says there are none, the answer isn't accepted. For types, lint and build, a disagreement is only a caveat.
+- **Reading.** The diff has one ID on its first line and another on its last. Both show that a reviewer opened the right diff and reached its end, not how carefully it was read.
 
-Agent Flow evaluates evidence in order of trustworthiness:
+Two checks don't depend on those reports:
 
-```
-Level 1: Actual command output
-         └── Most trustworthy - verifiable
+- **The re-check in Phase 6.** The orchestrator runs the probe itself and compares the result with what was reviewed. If the files changed, the run isn't reported as verified.
+- **The [Stop hook](../reference/hooks.md#stop).** It runs the tests and type checks of Node.js and Python projects, or your own command, outside any agent.
 
-Level 2: File contents shown
-         └── Trustworthy - can be verified
+## What the probe can't see
 
-Level 3: Claims about files
-         └── Less trustworthy - no verification
+The probe writes the diff that all reviewers read. Some changes can't be in it. Most of them are counted and become a caveat, so the run is "done with caveats" at best:
 
-Level 4: General assertions
-         └── Least trustworthy - accept only for exploration
-```
+| Not in the diff | What is reported |
+|---|---|
+| Files with [secret-like names](../guides/using-codex-review.md#what-is-withheld) | How many changed, without their names |
+| Files under `.claude/`, `.agentic-retrieval/` and `graphify-out/` | How many are new, changed or deleted |
+| Uncommitted changes inside a submodule | How many submodules have them |
+| The code behind a submodule that moved to another commit | How many moved. The diff shows only the commit IDs |
+| Nested repositories that Git doesn't track | How many |
+| Files flagged `assume-unchanged` or `skip-worktree` | How many were edited. They stay out of the diff, because such edits are often private |
+| The content of binary files, files marked `-diff` or `binary` in `.gitattributes`, added artifacts and large added files | Their names. Reviewers are told to read them directly |
+| Commits already on the branch, when the repository has no `origin/HEAD`, `origin/main` or `origin/master` and no start point was recorded | That the change is measured from `HEAD` |
 
-### When Each Level is Acceptable
+Secret-like files, tool directories, submodule edits, nested repositories and flagged files are counted from the start of the run. A relaunch keeps counting from there when it gets the earlier result's `withheld_id`, which `/orchestrate` passes on.
 
-| Task Type | Minimum Evidence Level |
-|-----------|----------------------|
-| Verification | Level 1 (command output) |
-| Implementation | Level 1 (command output) |
-| Review | Level 2 (file contents) |
-| Exploration | Level 3 (claims with paths) |
-| Questions | Level 4 (general assertions) |
+Nothing is reported for:
 
-## Verification Gate Structure
+- **Files that Git ignores**, such as an ignored `.env` or `node_modules/`.
+- **Agent Flow's own files** under `.claude/`, such as state files, plans and diffs.
+- **Anything outside the repository**, such as a database, a global tool or a service that a command changed.
 
-Each verification gate requires specific evidence:
+The file hash doesn't cover the rows above either, except for the files in the second to last row.
 
-### Pre-Complete Gates
+## Where the rules live
 
-| Gate | Required Evidence |
-|------|-------------------|
-| Tests | Test runner output with pass/fail counts |
-| Types | Type checker output (or "clean" with command shown) |
-| Lint | Linter output (or "clean" with command shown) |
-| Build | Build tool output showing success |
+- `workflows/implement-review-verify.js` judges the results and decides the status
+- `skills/verification-gates/` explains the statuses to the agents
+- `agents/Alphonse.md` and `agents/Lawliet.md` define the report formats
 
-### Evidence Validation Rules
+## Related documentation
 
-1. **Command must be shown**: Know what was run
-2. **Output must be included**: See the actual result
-3. **Errors must be zero**: No failures, no warnings treated as errors
-4. **All gates must pass**: Partial verification is still failure
-
-## Enforcing Evidence Requirements
-
-### Agent Definitions
-
-Every agent states its evidence standard in its system prompt, together with
-the reason it matters for that role — for example Loid:
-
-```markdown
-The orchestrator only trusts evidence. A claim like "done" or "should work"
-without command output is treated as not done, so every completion report
-includes the verification output behind it.
-```
-
-Prompts give the reason instead of shouting (`ABSOLUTE PROHIBITION`, all-caps
-`NEVER`/`MUST`). Current models follow instructions closely; emphatic
-phrasing makes them over-apply a rule (re-running checks, halting on nits),
-while a stated reason lets them judge when the rule applies. Each agent's
-self-check is likewise limited to the two or three mistakes that role most
-often makes.
-
-The PostToolUse prompt hook that used to remind the orchestrator after each
-delegation was removed in 1.10.0 — it cost a model call per subagent and
-falsely blocked background agents. The orchestrator's own dispatch protocol
-in `commands/orchestrate.md` now carries that responsibility.
-
-### Stop Hook
-
-Before the session ends, the Stop hook runs the project's tests and type checks and blocks on failure, with the last lines of output as evidence. See [Hooks](../reference/hooks.md#stop).
-
-## What Happens Without Evidence
-
-When an agent provides claims without evidence:
-
-1. **Orchestrator rejects completion**
-   - Requests actual verification
-   - Does not proceed to next phase
-
-2. **Iteration cycle begins**
-   - Agent must re-run commands
-   - Provide actual output
-   - Attempt verification again
-
-3. **Round cap enforced**
-   - Review-fix rounds are capped at 1 / 2 / 3 by profile (one extra round if the last round reduced open ERRORs)
-   - At the cap the run lists the remaining findings under "Open findings" and withholds the completion promise
-
-## Evidence Anti-Patterns
-
-### The Summary Trap
-
-**Bad:**
-```text
-I ran the tests and they all passed. The type checker found no errors
-and linting completed successfully.
-```
-
-**Good:**
-```text
-$ npm test
-PASS src/auth.test.ts
-Tests: 5 passed, 5 total
-
-$ npx tsc --noEmit
-(no output)
-
-$ npm run lint
-(no output)
-```
-
-### The Assumption Trap
-
-**Bad:**
-```text
-Since I followed the existing patterns, the code should work correctly.
-```
-
-**Good:**
-```text
-Verification output:
-$ npm test -- --testPathPattern=auth
-PASS src/__tests__/auth.test.ts
-  Authentication
-    ✓ should generate valid JWT (45ms)
-    ✓ should validate token (23ms)
-```
-
-### The Partial Evidence Trap
-
-**Bad:**
-```text
-Tests pass:
-$ npm test
-PASS (15 tests)
-
-Type checking and linting also pass.
-```
-
-**Good:**
-```text
-$ npm test
-PASS (15/15 tests)
-
-$ npx tsc --noEmit
-(clean)
-
-$ npm run lint
-(clean)
-```
-
-## Related Concepts
-
-- [The "Subagents LIE" Principle](subagents-lie.md) - Why verification matters
-- [Agent Specialization](agent-specialization.md) - Why verification is separate
-- [Verification Gates](../reference/hooks.md#stop) - Hook implementation
-- [Agents Reference](../reference/agents.md) - Agent evidence requirements
+- [Using Orchestrate](../guides/using-orchestrate.md#results): what each run status means for you
+- [Hooks Reference](../reference/hooks.md#stop): the Stop hook
+- [Design Decisions](../architecture/design-decisions.md): ADR-015, the evidence gate

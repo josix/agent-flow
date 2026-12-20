@@ -1,194 +1,73 @@
 # Using Explain
 
-A practical guide to generating interactive HTML explainers for codebase topics with the `/agent-flow:explain` command.
-
-## What is Explain?
-
-Explain is a teaching pipeline that transforms a codebase topic into a self-contained, interactive HTML file your team can open directly in a browser. Instead of writing documentation by hand, you describe what you want explained and four agents collaborate to produce a polished result: Riko gathers the relevant code scope, Senku designs a 3–5 screen teaching arc, Speedwagon authors the HTML, and the assembler concatenates everything into `explain-out/index.html`.
-
-The output includes scroll-based navigation between screens, code↔English side-by-side translators, embedded quizzes, glossary tooltips, and Mermaid diagrams — all from a single command.
-
-## When to Use Explain
-
-### Good Use Cases
-
-- **Onboarding a new team member** to a specific subsystem — give them an interactive explainer instead of a wall of docs
-- **Documenting a complex concept** for future reference — the explainer captures both the code and the teaching arc
-- **Teaching yourself** a part of the codebase you haven't touched — let the agents surface and explain it
-- **Creating shareable educational material** — the output is a single self-contained HTML file, easy to distribute
-
-### When to Skip
-
-- **Simple, well-documented code** — existing inline comments may be sufficient
-- **Sensitive or proprietary topics** — the output file is not committed (gitignored), but consider who can open the browser file
-
-## Prerequisites
-
-Before running `/agent-flow:explain`:
-
-1. **`/deep-dive` is optional but recommended.** The command reads `.claude/deep-dive.local.md` at startup if it exists, for richer context. If the file is absent it continues anyway, with a note:
-
-   ```
-   Note: .claude/deep-dive.local.md not found. Continuing without it. For richer context run /deep-dive first.
-   ```
-
-2. **Graphify is optional.** If `graphify-out/graph.json` exists, Riko uses it for structural queries. If absent, the command continues in degraded mode — you will see a note, not an error.
-
-## Reader language
-
-`/explain` writes the module in the language the topic ($ARGUMENTS) was written in — `en` for an English topic, `zh-TW` for a zh-TW topic, and so on, decided once as `READER_LANG` and passed to Senku and Speedwagon. Code, identifiers, file paths, and CLI flags always stay verbatim. If the topic has no `[a-z0-9]` characters after slugging (for example, an all-CJK topic), the command falls back to a deterministic hash slug (`topic-<checksum>`) instead of an empty one.
-
-## Basic Usage
-
-### Normal Mode
-
-Explain any topic as a natural-language phrase:
+`/agent-flow:explain` turns one topic of your codebase into an interactive HTML page with diagrams, code next to a plain explanation, glossary tooltips and a quiz.
 
 ```
-/agent-flow:explain how does orchestration work
-/agent-flow:explain JWT authentication middleware
-/agent-flow:explain the planning phase in agent-flow
+/agent-flow:explain how does the login flow work
 ```
 
-The topic string is converted into a slug automatically:
+When it finishes, open the printed `file://` link to `explain-out/index.html`.
 
-```bash
-# "how does orchestration work" → "how-does-orchestration-work"
-```
+Write the topic in the language you want to read. The page uses that language, while code, names and paths stay as they are.
 
-### Revise Mode
+## What happens
 
-Improve an existing explainer without redoing the scope and curriculum phases:
+1. **Scope.** Riko picks 3 to 8 code references and the terms a newcomer needs.
+2. **Curriculum.** Senku plans 3 to 5 screens, one idea each.
+3. **Authoring.** Speedwagon reads the referenced code and writes a brief and an HTML fragment.
+4. **Assembly.** A script checks the fragment and builds the page. If the check fails, the old page stays as it was, and the command tells you that the new one isn't ready.
 
-```
-/agent-flow:explain --revise orchestration-pipeline
-```
+A `/deep-dive` beforehand is optional and gives Riko better context.
 
-Speedwagon re-reads the existing brief at `.claude/explain-briefs/<slug>.md`, checks `explain-out/status.json` for revision notes, applies improvements, rewrites the HTML fragment, and re-runs the assembler.
+## Files
 
-## The Explain Workflow
+| File | Content |
+|---|---|
+| `explain-out/index.html` | The page, with every module you have created in this project |
+| `explain-out/status.json` | State and revision notes per module |
+| `.claude/explain-briefs/<slug>.md` | The brief of a module |
+| `.claude/explain-briefs/<slug>.fragment.html` | The HTML of a module |
 
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant R as Riko (Explorer)
-    participant S as Senku (Planner)
-    participant SW as Speedwagon (Authoring)
-    participant A as Assembler + lint
+Git ignores all of them. The page needs no server, but it loads Prism and Mermaid from jsDelivr and a font from Google Fonts, so highlighting and diagrams need internet access. It quotes your source code: consider that before you share it.
 
-    U->>R: /agent-flow:explain <topic>
-    R->>S: Scope bundle (file:line refs, graph nodes, terminology)
-    S->>SW: Curriculum plan (3–5 screens, metaphor, translator pick)
-    SW->>A: HTML fragment (.claude/explain-briefs/<slug>.fragment.html)
-    A->>U: explain-out/index.html
-```
+Don't edit `index.html`. It is rebuilt on every run.
 
-### Phase 1: Scope (Riko)
+## Module names
 
-Riko reads `.claude/deep-dive.local.md` when present for architecture context (otherwise the README and up to 5 entry-point files), queries the graphify graph if available, and returns a structured scope bundle containing:
+The topic becomes the module's slug: `how does orchestration work` becomes `how-does-orchestration-work`. If characters are dropped or the text is cut, a checksum is added, so two topics can't overwrite each other's module. `c++ parser`, for example, gets a number at the end. The files in `.claude/explain-briefs/` show the slugs you have.
 
-- 3–8 `file:line` references directly relevant to the topic (concrete functions, types, or config values — not just filenames)
-- 2–4 graph node names (or `graph: unavailable` if the graph is absent)
-- 3–6 key terminology terms specific to the topic
+!!! note "Changed after 1.14"
+    Up to 1.14, dropped characters and cut text left no trace in the slug. If you run such a topic again, it gets a new slug with a checksum and becomes a second module next to the old one. To keep only the new one, delete the old module's two files from `.claude/explain-briefs/` and run `/agent-flow:explain` again. `--revise <old slug>` still works. Plain topics of up to 40 characters, with only letters, digits, spaces and hyphens, keep their slug.
 
-### Phase 2: Curriculum (Senku)
-
-Senku designs a 3–5 screen teaching arc from the scope bundle. Output includes:
-
-- A one-sentence metaphor for the topic
-- Screen titles, body text, and a translator pick (a specific `file:line` snippet to show in the code↔English pane)
-
-### Phase 3: Authoring (Speedwagon)
-
-Speedwagon reads every `file:line` reference to verify content exists before embedding it. It then:
-
-1. Writes the module brief to `.claude/explain-briefs/<slug>.md`
-2. Writes the HTML fragment to `.claude/explain-briefs/<slug>.fragment.html` using only the primitives defined in the allowed class vocabulary
-3. Runs `bash ${CLAUDE_PLUGIN_ROOT}/scripts/compile-explain.sh` to assemble the final file
-
-The lint guardrail (`scripts/lib/explain-lint.py`) checks eleven rules on every compile. Only forbidden classes and the forbidden inline handlers (`selectOption`, `checkQuiz`, `resetQuiz`) fail the compile; everything else — undefined CSS classes/variables, other `onclick` attributes, aria integrity, the language allow-list, diagram-first ordering, and the readability checks (text-only screens, overlong paragraphs, unfilled placeholders) — is a warning that fails only with `--strict`.
-
-### Phase 4: Assembly
-
-The assembler concatenates all fragments into `explain-out/index.html`. After it completes, the command prints:
+## Revise a module
 
 ```
-explain-out/index.html is ready.
-Open in browser: file://<absolute-path>/explain-out/index.html
+/agent-flow:explain --revise how-does-orchestration-work
 ```
 
-## Output Structure
+This keeps the scope and the curriculum and only rewrites the module. Put your wishes in the module's `notes` in `explain-out/status.json`; without notes you are asked. When the new page is built, the notes that were applied are cleared, so the next revision starts empty. `--revise` counts only at the beginning. To change what is taught, run the topic again with a more specific wording.
 
-```
-explain-out/
-  index.html        rendered explainer — open directly in a browser
-  status.json       per-module feedback state
+## What the check refuses
 
-.claude/explain-briefs/
-  <slug>.md             module brief (YAML frontmatter + teaching arc)
-  <slug>.fragment.html  filled-in HTML fragment
-```
+The page quotes code from a repository that you may not fully trust, and it opens in your browser. So the check allows a fixed list of HTML tags, attributes and link types, and everything else fails: scripts, event handlers such as `onclick`, frames, images, styles that load files or can cover the page, and diagrams that change Mermaid's settings. Tags must also be closed properly, because an open one would swallow the modules after it. Quoted code must be escaped.
 
-The `explain-out/` directory is gitignored — generated artifacts are never committed to version control.
+A broken quiz and the chat-widget classes of the original design also fail. Other problems, such as an unknown class or a screen without a visual, are warnings.
 
-A single HTML file that needs no local server; it needs internet access for the CDN libraries (Prism, Mermaid, fonts).
-
-## Revise Mode
-
-Use revise mode when:
-
-- You want to improve an existing explainer without a full re-run
-- The scope and curriculum are correct but the HTML needs polish
-- `explain-out/status.json` contains feedback notes on a specific slug
-
-```
-/agent-flow:explain --revise <slug>
-```
-
-Revise mode skips Phase 1 (Riko scope) and Phase 2 (Senku curriculum), jumping directly to Speedwagon. The brief at `.claude/explain-briefs/<slug>.md` must exist — the command errors if it does not.
-
-## Best Practices
-
-**Run deep-dive before explain when you can.** `/deep-dive` is optional, but the scope Riko gathers is richer with `deep-dive.local.md` in place. A fresh, complete deep-dive produces better file:line references.
-
-**Use a descriptive topic string.** Prefer `how does the planner agent generate task lists` over just `planner`. The more specific the topic, the tighter the scope bundle Riko returns.
-
-**Check the brief before revising.** Read `.claude/explain-briefs/<slug>.md` to understand what Senku planned. If the curriculum is off, a full re-run with a more specific topic string will produce better results than revise.
-
-**Keep the graphify graph current.** If you have graphify configured, running `graphify` after significant code changes gives Riko better structural context.
-
-**One topic per invocation.** Each run adds one module fragment; compile assembles every fragment in `.claude/explain-briefs/` into one `explain-out/index.html`. For multi-topic coverage, run `/agent-flow:explain` once per topic.
+Fragments written by version 1.14 or earlier may contain markup that is now refused. Because every fragment is checked on every build, one old module can block the page. Revise that module, or remove its two files from `.claude/explain-briefs/`.
 
 ## Troubleshooting
 
-### Missing deep-dive
+| Problem | What to do |
+|---|---|
+| `lint failed` | The message names the file and line. Revise that module |
+| `cannot read explain-out/status.json` | The file holds your notes, so nothing was written. Repair the JSON, or move the file away |
+| Diagrams or colours are missing | Check that the browser can reach `cdn.jsdelivr.net` |
 
-**Symptom**: You see `Note: .claude/deep-dive.local.md not found. Continuing without it.`
+## Credits
 
-**Fix**: This is not an error — the command continues, orienting from the README and entry points instead. Run `/deep-dive` first if you want richer context.
+The teaching approach comes from [codebase-to-course](https://github.com/zarazhangrui/codebase-to-course) by Zara Zhang.
 
-### Lint failures
+## Related documentation
 
-**Symptom**: Assembler exits with a non-zero code; `ERROR:` lines appear in the output.
-
-**Fix**: Read the `ERROR:` lines. Without `--strict`, only a forbidden class (the `chat-*` family) or a forbidden inline handler (`selectOption`, `checkQuiz`, `resetQuiz`) fails the compile. `WARN:` lines — undefined classes, other `onclick` attributes, a Mermaid diagram after prose inside `.screen__body` — don't fail it, but they mean the fragment breaks the styles.css/main.js contract, so fix them too. The brief at `.claude/explain-briefs/<slug>.md` remains intact — use revise mode to correct the fragment.
-
-### Revise after manual edits
-
-**Symptom**: You edited `explain-out/index.html` directly and want to preserve changes.
-
-**Fix**: Do not edit `explain-out/index.html` directly — it is regenerated on every compile. Edit `.claude/explain-briefs/<slug>.fragment.html` instead, then run revise mode to reassemble.
-
-### Graph unavailable
-
-**Symptom**: Output includes `Note: graphify-out/graph.json not found. Continuing in degraded mode.`
-
-**Fix**: This is not an error — the command continues without graph context. Install and run graphify if you want richer structural references in the scope bundle.
-
-## Related Documentation
-
-- [Using Deep-Dive](using-deep-dive.md) - Optional but recommended: gather codebase context first
-- [Commands Reference](../reference/commands.md#agent-flowexplain) - Full `/agent-flow:explain` specification
-- [Agents Reference](../reference/agents.md) - Speedwagon agent specification
-- [Skills Reference](../reference/skills.md) - explainer-design-system skill details
-- [Using Graphify](using-graphify.md) - Optional: build the knowledge graph for better scope
+- [Using Deep-Dive](using-deep-dive.md)
+- [Agents Reference](../reference/agents.md#speedwagon): the authoring agent

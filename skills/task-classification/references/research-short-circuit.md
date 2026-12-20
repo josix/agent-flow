@@ -1,67 +1,101 @@
-# Research Short-Circuit (research / exploratory tiers)
+# Research Short-Circuit (report-only route)
 
-Loaded on demand by `/orchestrate` on the report-only route — right after Phase 1 when Senku is skipped, otherwise after the Phase 2 Assumption Escalation Gate, and always before Post-Plan Confirmation.
+Read by `/orchestrate` on the report-only route: right after Phase 1 when Senku is skipped, otherwise after step 1
+(escalation) of Phase 2. `<plugin-root>` is the plugin path and `<run directory>` the path printed at the start of the
+run. Replace every `<...>` value yourself, because shell variables don't survive from one Bash call to the next.
 
-Read the task complexity tier and report-requested flag from state:
+**When it applies:** nothing is to be changed. `task_complexity` in the state file is `research` or `exploratory`, or
+`report_requested` is `true`, which means that a report is all the user asked for. If they also want code changed,
+continue with Phase 3. Implementation, review and verification are skipped here. Senku still runs, except for
+`exploratory` without a requested report, because a `research` report must have a Plan section.
+
+## 1. Create the report file
+
+`--scope` is `exploratory` for that tier and `research` for every other. The goal is the user's text, so pass it
+through a quoted heredoc: inside quotes on the command line an apostrophe would break the command, and
+backticks or `$(...)` would run. If the goal contains the terminator line, use another one.
+
 ```bash
-TASK_COMPLEXITY=$(grep '^task_complexity:' .claude/orchestration.local.md | sed 's/task_complexity: *//' | tr -d '"' | tr '[:upper:]' '[:lower:]')
-REPORT_REQUESTED=$(grep '^report_requested:' .claude/orchestration.local.md | sed 's/report_requested: *//' | tr -d '"' | tr '[:upper:]' '[:lower:]')
+IFS= read -r -d '' GOAL <<'REPORT_GOAL_END_7c1e' || true
+<intent.goal>
+REPORT_GOAL_END_7c1e
+bash "<plugin-root>/scripts/init-research-report.sh" --scope <research|exploratory> --goal "$GOAL"
 ```
 
-**Trigger condition:** short-circuit activates when `TASK_COMPLEXITY` is `research` or `exploratory`, OR when `REPORT_REQUESTED` is `true` (persisted during Phase 0 prompt refinement when the user explicitly requested a written report, investigation guide, or planning document).
+It prints the report path. Use that value for `<report-path>` below.
 
-**Profile interaction:** this route overrides fast/standard/thorough: Riko (Phase 1) always runs; Senku (Phase 2) runs unless the tier is `exploratory` with no report requested (`compile-research-report.sh` requires a Plan/Recommendations section for scope `research`). Post-Plan Confirmation and the `--phase implementation` write are skipped.
+## 2. Fill it
 
-**If NOT triggered:** continue with Post-Plan Confirmation and Phase 3 unchanged.
+Write each section with the Write tool to its own file in the run directory, then compile them. Agent text goes in
+files for the same reason as the goal. The directory belongs to this run alone, so a section you forgot is a missing
+file and not the text of an earlier report.
 
-**When triggered:**
+```bash
+D='<run directory>' && bash "<plugin-root>/scripts/compile-research-report.sh" \
+  --report-path '<report-path>' \
+  --summary-file "$D/report-summary.md" \
+  --findings-file "$D/report-findings.md" \
+  --plan-file "$D/report-plan.md" \
+  --open-questions-file "$D/report-open-questions.md" \
+  --sources-file "$D/report-sources.md" \
+  --mark-complete
+```
 
-Phases 3–5 (Loid/Lawliet/Alphonse) are skipped — this is an information-only deliverable. The orchestrator performs all write steps directly (script-mediated state write — see Delegation Decision Matrix exception).
+- **Summary:** one paragraph with the answer first.
+- **Findings:** what Riko, and Senku if he ran, established, with `file:line` or a URL for each claim.
+- **Plan:** recommendations, or "N/A" for a plain exploration.
+- **Open questions:** what stays unresolved, including every source that couldn't be reached.
+- **Sources:** files read, URLs, commands.
 
-1. Initialize the report artifact (capturing the path from stdout).
-   Normalize the scope before calling init — `init-research-report.sh` only
-   accepts `research` or `exploratory`. If the tier is neither (e.g. `complex`
-   or `implementation` on the explicit-ask path), pass `--scope research`:
-   ```bash
-   if [[ "$TASK_COMPLEXITY" == "exploratory" ]]; then
-     INIT_SCOPE="exploratory"
-   else
-     INIT_SCOPE="research"
-   fi
-   REPORT_PATH=$(bash ${CLAUDE_PLUGIN_ROOT}/scripts/init-research-report.sh \
-     --goal "<intent.goal>" \
-     --scope "$INIT_SCOPE")
-   ```
+If the script refuses `--mark-complete`, it names the empty sections. Fill those and run it again. If you have nothing
+true to put there, compile without `--mark-complete` and treat the report as incomplete.
 
-2. Compile findings from Phase 1 (Riko) exploration and Phase 2 (Senku) synthesis directly into the report (Senku's synthesis only when Phase 2 ran — see Profile interaction above), then mark it complete:
-   ```bash
-   bash ${CLAUDE_PLUGIN_ROOT}/scripts/compile-research-report.sh \
-     --report-path "$REPORT_PATH" \
-     --summary "<one-paragraph summary of findings>" \
-     --findings "<detailed findings from Riko + Senku>" \
-     --plan "<recommendations or N/A for exploratory>" \
-     --open-questions "<any unresolved questions>" \
-     --sources "<files read, URLs, evidence>" \
-     --mark-complete
-   ```
+## 3. Close the state
 
-3. Emit the Intent Ledger (same format as Phase 6, sourced from state), then the research completion tag:
+Do this before the final report, because the report ends your turn and nothing after it would run. It records
+Phases 1 and 2 here, since this route never reaches the step before Phase 3.
 
-   ```
-   <research-report-complete>REPORT WRITTEN: <REPORT_PATH></research-report-complete>
-   ```
+```bash
+U="<plugin-root>/scripts/update-orchestration-state.sh"
+bash "$U" --phase planning --gate-result passed --agent Riko
+bash "$U" --phase implementation --gate-result <passed|skipped> --agent Senku
+bash "$U" --phase review --gate-result skipped
+bash "$U" --phase verification --gate-result skipped
+bash "$U" --complete --gate-result skipped --agent Orchestrator --message-stdin <<'AGENT_FLOW_TEXT_END_5f0c'
+Research report written: <report-path>
+AGENT_FLOW_TEXT_END_5f0c
+```
 
-   This replaces the `<orchestration-complete>` promise for this path.
+The last three are `skipped` because no code was changed or checked. If the report is incomplete, or the run stopped
+on the way, run only the lines for the phases that finished, then the last one with `--complete --gate-result failed`
+and the reason as the message.
 
-4. Mark orchestration complete:
-   ```bash
-   bash ${CLAUDE_PLUGIN_ROOT}/scripts/update-orchestration-state.sh \
-     --complete --agent Orchestrator \
-     --message "Research report written: $REPORT_PATH"
-   ```
+## 4. Report
 
-The report file at `$REPORT_PATH` is gitignored via `.claude/*.local.*` and persists for the user to keep and reference.
+Tell the user the answer and where the report is. Choose the first line from the list "First line" in
+`<plugin-root>/skills/evidence-driven-work/references/expression.md`. Then add the Intent Ledger
+(`<plugin-root>/skills/verification-gates/references/intent-ledger.md`). If the report was marked complete, end with
+this tag. `<orchestration-complete>` never appears on this route, because nothing was verified.
 
-## Plan-approved continuation
+```
+<research-report-complete>REPORT WRITTEN: <report-path></research-report-complete>
+```
 
-If a research/plan-only run has finished and the user then approves implementing it (e.g. "ok", "go ahead", "implement it"), do NOT edit code in the main thread. Re-enter the pipeline at Phase 3: re-activate the state file (re-run `init-orchestration.sh` with the task, re-persist the approved intent via `--set-intent-*`, then `update-orchestration-state.sh --phase implementation --agent Orchestrator --message "Plan approved — resuming at Phase 3"`), dispatch Loid with the approved plan (from the report / `.claude/agent-reports/`), then run Phases 4–6 (Lawliet + Codex, Alphonse, Report) as normal.
+Git ignores the report through `.claude/*.local.*`, and it stays until the user deletes it.
+
+## If the user then approves the plan
+
+"Go ahead" after a report starts an implementation run; it isn't permission to edit in the main session, where
+nothing would be reviewed or verified. The report run is closed, so start a new one from step 1 of `/orchestrate`,
+with these differences:
+
+1. **Initialize** with the approved work as the task and without flags. Flags typed for the report applied to that run
+   only. If the user had typed `--codex`, say that it is off now and which command turns it on.
+2. **Persist** the intent, and don't copy the old classification: it describes a report. Classify the change itself as
+   `trivial`, `implementation` or `complex`, and set `--set-report-requested false`. Either old value would send the run
+   straight back to this route.
+3. **Choose the profile** for that tier and tell the user.
+4. **Plan.** If the report has a plan that Loid can follow, pass its path as `plan`, in every profile. Otherwise run Phase 2 with the
+   report as Riko's findings. The user's "go ahead" is the confirmation for a plan they have seen; a new plan for a
+   `complex` task is confirmed as usual.
+5. **Record Phases 1 and 2** as `passed`, since the report did that work, and continue with Phase 3.

@@ -1,8 +1,8 @@
 # Build the MkDocs site from main and deploy it to GitHub Pages.
 #
 # No pyproject.toml on purpose: a root pyproject.toml (plus a local uv.lock)
-# makes the agent-flow Stop hook run `uv run pytest` in this repo. uvx installs
-# the docs toolchain on the fly instead.
+# makes the agent-flow Stop hook run `uv run pytest` in this repo. The docs
+# toolchain is pinned with hashes in .github/docs-requirements.txt instead.
 
 name: Deploy Documentation
 
@@ -13,13 +13,13 @@ on:
     paths:
       - 'docs/**'
       - 'mkdocs.yml'
+      - '.github/docs-requirements.txt'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
+# The build runs third-party packages, so only the deploy job may write.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # One deployment at a time; don't cancel one that is already running.
 concurrency:
@@ -29,29 +29,40 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: '0.13.4'
           python-version: '3.12'
+          enable-cache: false
+
+      - name: Install the docs toolchain
+        # Not uvx: it ignores the hashes in a requirements file
+        run: |
+          uv venv "$RUNNER_TEMP/docs"
+          uv pip install --python "$RUNNER_TEMP/docs" --require-hashes --only-binary :all: -r .github/docs-requirements.txt
 
       - name: Build documentation
-        run: uvx --with mkdocs-material mkdocs build --strict -d site
+        run: '"$RUNNER_TEMP/docs/bin/mkdocs" build --strict -d site'
         env:
           NO_MKDOCS_2_WARNING: '1'
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -60,4 +71,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

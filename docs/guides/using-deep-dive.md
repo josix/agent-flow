@@ -1,314 +1,63 @@
 # Using Deep-Dive
 
-A practical guide to gathering comprehensive codebase context with the `/deep-dive` command.
-
-## What is Deep-Dive?
-
-Deep-dive is a parallel exploration workflow that creates reusable codebase context. Instead of exploring during each task, you can run deep-dive once and leverage that context for multiple subsequent orchestrations. Beyond directory structure and conventions, it also answers what the project is, why it exists, and how it flows end-to-end (Purpose & Use Cases, Key Flows, Gotchas & Failure Modes).
-
-## When to Use Deep-Dive
-
-### Good Use Cases
-
-- **Starting on an unfamiliar codebase**: Build understanding before making changes
-- **Beginning a new development session**: Refresh your context efficiently
-- **Before complex refactoring**: Ensure you understand all affected areas
-- **Team onboarding**: Create shareable context documentation
-
-### When to Skip
-
-- **Simple, isolated changes**: Overhead not justified
-- **Very familiar codebase**: You already know the patterns
-- **Urgent fixes**: Direct orchestration may be faster
-
-## Basic Usage
-
-### Full Exploration
-
-Explore the entire codebase (`--full`, the default):
+`/deep-dive` maps a repository, or one part of it, and saves the result in `.claude/deep-dive.local.md`. Later `/orchestrate` and `/explain` runs can start from that file instead of exploring again.
 
 ```
-/deep-dive
+/deep-dive                    # the whole repository
+/deep-dive --focus=src/auth   # one path
 ```
 
-This fires 8 parallel Riko agents, each exploring a different aspect:
-- Project structure and organization
-- Coding conventions and patterns
-- Anti-patterns and warnings
-- Build system and CI
-- Architecture and dependencies
-- Testing patterns
-- Purpose & use cases (what it is, problems solved, adoption modes)
-- Key flows (numbered file:line hops through 2-3 representative flows)
+`--focus` takes the rest of the line, so the path may contain spaces. A path without `--focus=` means the same. `--refresh` is an old option without effect, because every run explores again.
 
-### Focused Exploration
+## When it pays off
 
-Concentrate on a specific area:
+Use it before several tasks in a repository you don't know, or before a large refactoring. For a single small change, `/orchestrate` explores enough on its own.
 
-```
-/deep-dive --focus=src/auth
-```
-
-Useful when:
-- Working on a specific module
-- Investigating a particular feature
-- Preparing for targeted refactoring
-
-### Refreshing Context
-
-Update existing deep-dive context:
-
-```
-/deep-dive --refresh
-```
-
-Use after:
-- Major codebase changes
-- Extended time away from the project
-- Context feels outdated
-
-## The Deep-Dive Workflow
+## What happens
 
 ```mermaid
-flowchart TB
-    subgraph Phase1["Phase 1: Parallel Exploration"]
-        direction TB
-        R1["Riko: Project Structure<br/>Directories, entry points, organization"]
-        R2["Riko: Conventions<br/>Config files, naming, style"]
-        R3["Riko: Anti-patterns<br/>DO NOT, NEVER, DEPRECATED"]
-        R4["Riko: Build/CI<br/>Scripts, workflows, tests"]
-        R5["Riko: Architecture<br/>Components, dependencies, flow"]
-        R6["Riko: Testing<br/>Framework, patterns, utilities"]
-        R7["Riko: Purpose & Use Cases<br/>What it is, problems solved, adoption"]
-        R8["Riko: Key Flows<br/>file:line hops per traced flow"]
-    end
-
-    subgraph Phase2["Phase 2: Synthesis"]
-        S["Senku: Merge Findings<br/>Unified context document"]
-    end
-
-    subgraph Phase3["Phase 3: Output"]
-        O[".claude/deep-dive.local.md<br/>Reusable context file"]
-    end
-
-    R1 & R2 & R3 & R4 & R5 & R6 & R7 & R8 --> S
-    S --> O
+flowchart LR
+    A["Up to 12 Rikos,<br/>one aspect each"] --> B["Senku merges<br/>the reports"]
+    B --> C["compile-deep-dive.sh<br/>writes the context file"]
 ```
 
-### Phase 1: Parallel Exploration
+1. **Explore.** A full run covers eight aspects in parallel: structure, conventions, anti-patterns, build and CI, architecture, testing, purpose, and key flows. A large repository can get more explorers, up to 12 in total. What they can't cover is named in the result.
+2. **Merge.** Senku combines the reports into sections and keeps the `file:line` evidence. A part nobody covered is written down as missing instead of guessed.
+3. **Compile.** A script writes the sections to the context file. It refuses to mark the file complete while a required section is empty.
+4. **Summary.** You get a few lines: what the project is for, what wasn't covered, and where the file is.
 
-All agents fire simultaneously, not sequentially. Each explores independently:
+Each run keeps its reports in its own directory, `.claude/agent-reports/deep-dive-<timestamp>/`.
 
-| Agent Focus | What It Finds |
-|-------------|---------------|
-| Structure | Directory layout, monorepo detection, entry points |
-| Conventions | ESLint, Prettier, TypeScript configs, style guides |
-| Anti-patterns | Comments with DO NOT, NEVER, DEPRECATED, TODO |
-| Build/CI | npm scripts, GitHub Actions, test framework |
-| Architecture | Core modules, service patterns, data flow |
-| Testing | Test directories, fixtures, mocks, utilities |
-| Purpose & Use Cases | What it is, problems solved, adoption modes, design rationale |
-| Key Flows | Numbered `file:line` hops per traced flow, plus failure notes |
+## Use the context
 
-Each fan-out prompt includes a **Graph hint** telling Riko whether to prefer graphify MCP tools (for structural/architectural questions) or Grep/Read (for literal-text patterns like conventions or anti-patterns). Hints are tuned per aspect.
-
-### Phase 2: Synthesis
-
-Senku merges all findings into a coherent document:
-- Resolves conflicts between agent findings
-- Organizes information by usefulness
-- Creates quick-reference tables
-- Adds context for downstream agents
-
-### Phase 3: Output
-
-The result is saved to `.claude/deep-dive.local.md`:
-- YAML frontmatter with metadata
-- Markdown content with context
-- Structured for both human and agent consumption
-
-### Phase 4: Summary
-
-The command ends with a short summary (≤5 lines): the Purpose & Use Cases summary, then next steps `/explain <topic>` (a readable explainer of a module) and `/orchestrate --use-deep-dive <task>`.
-
-## Output Structure
-
-### Example deep-dive.local.md (abridged)
-
-```markdown
----
-generated: 2024-01-15T10:00:00Z
-scope: full
-focus_path: null
-expires_hint: "refresh when codebase significantly changes"
-phase: complete
-agent_count: 8
----
-
-# Deep-Dive Context
-
-## Repository Overview
-- **Tech stack**: TypeScript, React, Node.js, PostgreSQL
-- **Entry points**: src/index.ts, src/server.ts
-- **Key patterns**: Repository pattern, Dependency injection
-
-## Purpose & Use Cases
-(optional; present when synthesized) A REST API service for managing user accounts and
-sessions, used as a library by the web app and a standalone CLI for admin tasks.
-
-## Architecture Map
-| Component | Location | Purpose |
-|-----------|----------|---------|
-| API Layer | src/api/ | REST endpoints |
-| Services | src/services/ | Business logic |
-| Models | src/models/ | Data structures |
-
-## Key Flows
-(optional; present when synthesized)
-1. `src/api/routes/auth.ts:12` — POST /login handler receives credentials
-2. `src/services/auth-service.ts:40` — validates credentials against the database
-
-## Conventions
-- **Naming**: camelCase functions, PascalCase classes
-- **Testing**: Jest with __tests__ directories
-- **Error handling**: Custom AppError class
-
-## Anti-Patterns (DO NOT)
-- Do not use `any` type
-- Do not import from `src/internal/`
-- Do not modify global state
-
-## Gotchas & Failure Modes
-(optional; present when synthesized)
-- `src/services/auth-service.ts:55` — session cache is process-local; restarts drop all sessions
-
-## Key Files Quick Reference
-| Task | Look Here |
-|------|-----------|
-| Add API endpoint | src/api/routes/ |
-| Add database model | src/models/ |
-| Add service | src/services/ |
-
-## Agent Notes
-- Authentication uses JWT with refresh tokens
-- Database uses Prisma ORM
-- Tests require running database
 ```
-
-## Using Deep-Dive with Orchestrate
-
-The primary value of deep-dive is accelerating subsequent orchestrations:
-
-```bash
-# First: gather context
-/deep-dive
-
-# Then: use context for tasks
 /orchestrate --use-deep-dive Add user authentication
-/orchestrate --use-deep-dive Fix the login bug
-/orchestrate --use-deep-dive Refactor the user service
 ```
 
-### How --use-deep-dive Works
+Riko reads the file first and explores only what it doesn't cover. If the file is missing or not complete, the normal exploration runs. A focused deep-dive is used only for tasks under its path.
 
-When you use `--use-deep-dive`:
-
-1. **Phase 1 (Exploration) is accelerated**:
-   - Deep-dive context is loaded
-   - Riko performs targeted exploration only
-   - Skips redundant architecture discovery
-
-2. **Context reaches later agents through Riko**:
-   - The context is injected only into Riko's targeted Phase 1 exploration
-   - Senku and Loid receive it through Riko's report
-
-3. **Less exploration, more execution**:
-   - Faster time to implementation
-   - More consistent with codebase patterns
-
-## Dynamic Agent Scaling
-
-Deep-dive automatically scales based on project complexity:
-
-| Factor | Threshold | Additional Agents |
-|--------|-----------|-------------------|
-| Total files | >100 | +1 per 100 files |
-| Directory depth | >= 4 | +2 for deep exploration |
-| Monorepo | detected | +1 per package |
-| Multiple languages | >1 | +1 per language |
-
-For large projects, you might see 10-14 parallel agents instead of the base 8.
-
-## Best Practices
-
-### 1. Run Deep-Dive Early
-
-Before starting significant work on a codebase:
-
-```
-/deep-dive
-```
-
-The upfront investment pays off across multiple tasks.
-
-### 2. Use Focused Mode for Large Codebases
-
-For very large projects, focus on relevant areas:
-
-```
-/deep-dive --focus=packages/auth
-```
-
-Better context for the specific area you're working on.
-
-### 3. Refresh After Major Changes
-
-After significant refactoring or new features:
-
-```
-/deep-dive --refresh
-```
-
-Keep context aligned with reality.
-
-### 4. Check Context Before Using
+Check it before you rely on it:
 
 ```bash
-grep '^phase:' .claude/deep-dive.local.md      # should show: phase: complete
-grep '^generated:' .claude/deep-dive.local.md  # when it was generated
-grep '^scope:' .claude/deep-dive.local.md      # full or focused
+grep -E '^(phase|generated|scope|focus_path):' .claude/deep-dive.local.md
 ```
 
-### 5. Don't Over-Rely on Stale Context
+`phase` should be `complete`.
 
-If deep-dive was generated long ago:
-- Consider refreshing
-- Or run orchestration without `--use-deep-dive`
+## Keep it current
+
+The file describes the repository at the time in `generated`. Run `/deep-dive` again after large changes. Every run first archives the old file to `.claude/deep-dive.local.md.bak.<timestamp>`. Delete the archives when you no longer need them.
 
 ## Troubleshooting
 
-### Deep-Dive Takes Too Long
+| Problem | What to do |
+|---|---|
+| It takes too long or costs too much | Use `--focus=<path>` |
+| The result is reported as incomplete | Read which sections or aspects are missing, then run it again or focus on that part |
+| `/orchestrate` ignores the context | Put `--use-deep-dive` before the task text, and check that `phase` is `complete` |
 
-For very large codebases:
-- Use `--focus=<path>` to limit scope
-- Consider splitting exploration by area
+## Related documentation
 
-### Context Seems Incomplete
-
-If important areas are missing:
-- Check if focus path was too narrow
-- Run `--refresh` to regenerate
-- Consider multiple focused deep-dives
-
-### Orchestration Ignores Context
-
-Verify:
-1. Deep-dive phase is "complete"
-2. Using `--use-deep-dive` flag
-3. Context file exists at `.claude/deep-dive.local.md`
-
-## Related Documentation
-
-- [Using Orchestrate](using-orchestrate.md) - Execute complex tasks
-- [Commands Reference](../reference/commands.md) - Command specifications
-- [State Files Reference](../reference/state-files.md) - State file formats
+- [State Files](../reference/state-files.md#deep-divelocalmd): format of the context file
+- [Using Orchestrate](using-orchestrate.md)
+- [Using Explain](using-explain.md)

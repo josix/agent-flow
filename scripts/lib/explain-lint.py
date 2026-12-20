@@ -1,335 +1,393 @@
 #!/usr/bin/env python3
 """
-explain-lint.py — Author guardrail for /explain fragments.
+explain-lint.py — guardrail for /explain fragments.
 
 Usage:
-  python3 scripts/lib/explain-lint.py [--strict] [--no-lint] <fragment.html>...
+  python3 explain-lint.py [--strict] [--no-lint] <fragment.html>...
 
-Enforces 11 rules: forbidden classes/JS/onclick (1-2), undefined classes/CSS
-vars (3-4), aria-describedby integrity (5), language-* allow-list (6),
-diagram-first ordering (7), duplicate onclick check (8), and three
-warning-only readability rules -- no visual element in a screen (9), overlong
-paragraphs (10), and unfilled __PLACEHOLDER__ tokens (11).
+Fragments are written by a model that reads a repository the user may not trust,
+and the result opens in the user's browser. So rule 1 is a security rule: it
+allows a fixed list of tags, attributes and URL schemes and fails on everything
+else, instead of trying to list every dangerous form.
 
-Exit codes:
-  0  — lint passed (or --no-lint)
-  1  — forbidden classes found, or (with --strict) any warnings present
+ERROR (always fails):
+  1  active content: tags, attributes, URLs, styles or markup not on the lists below
+  2  forbidden classes (the upstream chat widget, which the pipeline doesn't ship)
+  3  quiz markup main.js can't run
+ 13  tags that don't pair up, which would break the modules after this one
+WARN (fails with --strict):
+  4  class not in styles.css             5  CSS variable not in styles.css
+  6  aria-describedby without a target   7  language-* not in the allow-list
+  8  diagram isn't first in its screen   9  screen without a visual element
+ 10  paragraph over 600 characters      11  unfilled __PLACEHOLDER__
+ 12  id used twice (checked across all the files given)
+
+--no-lint skips rules 2-12. Rules 1 and 13 always run: the page would ship the
+active content, or break.
+
+Exit codes: 0 passed; 1 errors, or warnings with --strict.
 """
 
-import os
+import html
 import pathlib
 import re
+import secrets
 import sys
+from html.parser import HTMLParser
 
-# ── Prism language allow-list ────────────────────────────────────────────────
+ALLOWED_TAGS = set('''
+    a abbr b blockquote br button caption cite code col colgroup dd del details dfn
+    div dl dt em fieldset figcaption figure h2 h3 h4 h5 h6 hr i input ins kbd label
+    legend li mark ol p pre q s samp section small span strong sub summary sup table
+    tbody td tfoot th thead tr u ul var wbr'''.split())
+VOID_TAGS = {'br', 'col', 'hr', 'input', 'wbr'}
+# HTML lets authors leave these open.
+OPTIONAL_END_TAGS = {'colgroup', 'dd', 'dt', 'li', 'p', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr'}
+
+# Event handlers (onclick, ...) fail because they aren't listed here.
+# data-* names are listed one by one: Prism reads data-dependencies and data-src
+# from the page and loads scripts and files from the values.
+ALLOWED_ATTRS = set('''
+    class id title lang dir role hidden style tabindex
+    data-translator data-anchor data-show-label data-hide-label data-step
+    data-quiz data-correct data-feedback-correct'''.split())
+ALLOWED_ATTR_PREFIXES = ('aria-', 'data-feedback-incorrect')
+TAG_ATTRS = {
+    'a': {'href', 'target', 'rel'},
+    'button': {'type'},
+    'col': {'span'},
+    'colgroup': {'span'},
+    'details': {'open'},
+    'input': {'type', 'name', 'value', 'checked'},
+    'label': {'for'},
+    'li': {'value'},
+    'ol': {'start', 'reversed', 'type'},
+    'td': {'colspan', 'rowspan', 'headers'},
+    'th': {'colspan', 'rowspan', 'headers', 'scope'},
+}
+ALLOWED_INPUT_TYPES = {'radio', 'checkbox'}
+ALLOWED_URL_SCHEMES = {'http', 'https', 'mailto'}
+# CSS functions that load a file, and the escapes and comments that can hide names.
+STYLE_LOADS_RE = re.compile(r'(?:url|src|image|image-set)\s*\(|\\|/\*|@import', re.I)
+# Colours, text and layout inside the element. Not listed: whatever can place it over the
+# rest of the page (position, z-index, transform, negative margins), for a fake dialog.
+STYLE_PROPERTY_RE = re.compile(
+    r'color|background(?:-color)?|border(?:-[a-z]+)*|font(?:-[a-z]+)*|opacity'
+    r'|text-(?:align|decoration|transform|wrap)|line-height|letter-spacing|white-space|word-break'
+    r'|overflow(?:-[a-z]+)*|(?:min-|max-)?(?:width|height)|(?:margin|padding)(?:-[a-z]+)*'
+    r'|display|flex(?:-[a-z]+)*|grid-template-(?:columns|rows)|(?:row-|column-)?gap'
+    r'|(?:align|justify)-[a-z]+|vertical-align|list-style(?:-type)?')
+# Mermaid text can change its own settings (%%{...}%%, or a --- block on top) and load
+# remote images (@{ img: ... }).
+MERMAID_SETTINGS_RE = re.compile(r'%%\s*\{|^\s*---\s*$|\burl\s*\(|@import', re.I | re.M)
+# HTML parsers disagree on where unusual comments and end tags stop, and a tag
+# could hide in the difference. These plain forms end in the same place for all.
+PLAIN_COMMENT_RE = re.compile(r'<!--[^<>]*-->')
+PLAIN_END_TAG_RE = re.compile(r'</[A-Za-z][A-Za-z0-9]*[ \t\r\n]*>')
+
 ALLOWED_LANGUAGES = {'bash', 'yaml', 'json', 'javascript', 'typescript',
                      'python', 'html', 'css', 'markdown'}
-
-# ── Forbidden class / attribute tokens ──────────────────────────────────────
-FORBIDDEN_CLASSES = {
-    'chat-window',
-    'chat-message',
-    'chat-bubble',
-    'chat-typing',
-    'chat-progress',
-    'chat-next-btn',
-    'chat-all-btn',
-    'chat-reset-btn',
-}
-
-FORBIDDEN_JS = {
-    'selectOption',
-    'checkQuiz',
-    'resetQuiz',
-}
+FORBIDDEN_CLASSES = {'chat-window', 'chat-message', 'chat-bubble', 'chat-typing',
+                     'chat-progress', 'chat-next-btn', 'chat-all-btn', 'chat-reset-btn'}
+VISUAL_CLASSES = {'mermaid', 'callout', 'step-cards', 'badge-list', 'icon-rows',
+                  'quiz-container'}
+MAX_PARAGRAPH = 600
+# Random, so that a fragment can't contain it: the parser skips its checks for this one tag.
+SENTINEL = f'explain-lint-end-{secrets.token_hex(8)}'
 
 
-def extract_defined_classes(css_text):
-    """Return set of class names defined in a CSS file."""
-    return set(re.findall(r'\.([\w-]+)', css_text))
+class Node:
+    def __init__(self, tag, attrs=()):
+        self.tag = tag
+        self.attrs = {}
+        for name, value in attrs:
+            self.attrs.setdefault(name, value or '')  # browsers keep the first
+        self.classes = self.attrs.get('class', '').split()
+        self.children = []  # Node or str
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            if isinstance(child, Node):
+                yield from child.walk()
+
+    def elements(self):
+        return [c for c in self.children if isinstance(c, Node)]
+
+    def text(self):
+        return ''.join(c if isinstance(c, str) else c.text() for c in self.children)
 
 
-def extract_defined_js_names(js_text):
-    """Return set of function names / identifiers defined at top level in JS."""
-    # Pick up function declarations and var/let/const assignments of functions
-    names = set()
-    for m in re.finditer(r'function\s+([\w]+)\s*\(', js_text):
-        names.add(m.group(1))
-    for m in re.finditer(r'(?:var|let|const)\s+([\w]+)\s*=', js_text):
-        names.add(m.group(1))
-    return names
+class FragmentParser(HTMLParser):
+    """Builds a small tree and records rule 1 errors."""
+
+    def __init__(self):
+        # With charrefs left alone, a '<' in text data is always a raw one.
+        super().__init__(convert_charrefs=False)
+        self.root = Node('#root')
+        self.stack = [self.root]
+        self.errors = []
+        self.unpaired = []
+        self.saw_end = False
+
+    def error(self, message):  # also called by the base class on old Pythons
+        self.errors.append(f'line {self.getpos()[0]}: {message}')
+
+    def handle_starttag(self, tag, attrs):
+        if tag == SENTINEL:
+            self.saw_end = True
+            return
+        if tag not in ALLOWED_TAGS:
+            self.error(f'<{tag}> is not an allowed tag')
+        for name, value in attrs:
+            self.check_attr(tag, name, value or '')
+        node = Node(tag, attrs)
+        node.line = self.getpos()[0]
+        self.stack[-1].children.append(node)
+        if tag not in VOID_TAGS:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        # HTML ignores the slash in <div/>, so the element stays open.
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        depth = len(self.stack) - 1
+        while self.stack[depth].tag != tag and self.stack[depth].tag in OPTIONAL_END_TAGS:
+            depth -= 1
+        if self.stack[depth].tag == tag:
+            del self.stack[depth:]
+            return
+        inner = self.stack[-1]
+        self.unpaired.append(f'line {self.getpos()[0]}: </{tag}> closes nothing' + (
+            f'; <{inner.tag}> from line {inner.line} is still open' if inner is not self.root else ''))
+        # Go on from the matching start tag, so that one mistake is one message.
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        if re.search(r'<[A-Za-z/!?]', data):
+            self.error('broken markup; write a literal < as &lt;')
+        self.stack[-1].children.append(data)
+
+    def handle_entityref(self, name):  # decoded, because Mermaid reads the decoded text
+        self.stack[-1].children.append(html.unescape(f'&{name};'))
+
+    def handle_charref(self, name):
+        self.stack[-1].children.append(html.unescape(f'&#{name};'))
+
+    def check_attr(self, tag, name, value):
+        if (name not in ALLOWED_ATTRS and name not in TAG_ATTRS.get(tag, ())
+                and not name.startswith(ALLOWED_ATTR_PREFIXES)):
+            self.error(f'attribute {name}= is not allowed on <{tag}>')
+            return
+        if name == 'href':
+            # Browsers drop whitespace and control characters inside a scheme.
+            url = re.sub(r'[\x00-\x20\x7f-\xa0]', '', value)
+            scheme = re.match(r'([^/?#:]*):', url)
+            if scheme and scheme.group(1).lower() not in ALLOWED_URL_SCHEMES:
+                self.error(f'URL scheme {scheme.group(1)[:30]}: is not allowed')
+        elif name == 'style':
+            self.check_style(value)
+        elif tag == 'input' and name == 'type' and value.lower() not in ALLOWED_INPUT_TYPES:
+            self.error(f'<input type="{value[:20]}"> is not allowed')
+
+    def check_style(self, value):
+        if STYLE_LOADS_RE.search(value):
+            self.error('style= may not load files or use backslash escapes or comments')
+            return
+        for declaration in filter(str.strip, value.split(';')):
+            prop, _, setting = declaration.partition(':')
+            prop = prop.strip().lower()
+            if not STYLE_PROPERTY_RE.fullmatch(prop):
+                self.error(f'style property {prop[:30]} is not allowed')
+            elif prop.startswith('margin') and re.search(
+                    r'[-(]', re.sub(r'var\(\s*--[\w-]+\s*\)', '', setting)):
+                self.error(f'style property {prop}: only positive values and var(--name) are allowed')
 
 
-def extract_css_vars(text):
-    """Return all --var-name references used in a file."""
-    return set(re.findall(r'var\((--[\w-]+)\)', text))
+def blank(match):
+    """Same length, so positions after the match stay right."""
+    return ' ' * len(match.group())
 
 
-def _check_forbidden_classes(used_classes, filename):
-    """Rule 2: forbidden classes are hard errors."""
-    forbidden = 0
-    for cls in sorted(used_classes):
-        if cls in FORBIDDEN_CLASSES:
-            print(f'ERROR: forbidden class .{cls} in {filename}')
-            forbidden += 1
-    return forbidden
+def parse_fragment(content):
+    """Return (tree, active-content errors, unpaired tags)."""
+    parser = FragmentParser()
+    # Checked on the raw text, so that a parser's reading can't hide a match.
+    for plain, start, message in (
+            (PLAIN_COMMENT_RE, r'<[!?]', 'only plain <!-- comments --> without < or > are allowed'),
+            (PLAIN_END_TAG_RE, r'</', 'only plain end tags like </p> are allowed; '
+                                      'write a literal < as &lt;')):
+        for odd in re.finditer(start, plain.sub(blank, content)):
+            line = content.count('\n', 0, odd.start()) + 1
+            parser.errors.append(f'line {line}: {message}')
+    if '\x00' in content:
+        parser.error('NUL character')
+    # An unclosed tag or quote would swallow the page after the fragment; here
+    # it swallows this marker instead.
+    parser.feed(f'{content}\n<{SENTINEL}>')
+    parser.close()
+    if not parser.saw_end:
+        parser.error('unclosed tag, quote or raw-text element at the end of the file')
+    for node in parser.root.walk():
+        if 'mermaid' in node.classes:
+            diagram = node.text()
+            # The @{ } block is YAML, which has many ways to write the key img.
+            if MERMAID_SETTINGS_RE.search(diagram) or (
+                    '@{' in diagram and re.search(r'\bimg\b|\\', diagram, re.I)):
+                parser.errors.append(f'line {node.line}: a diagram may not hold settings '
+                                     '(%%{ }, a --- block), url( ) or an img: shape')
+    parser.unpaired += [f'line {n.line}: <{n.tag}> is never closed'
+                        for n in parser.stack[1:] if n.tag not in OPTIONAL_END_TAGS]
+    return parser.root, parser.errors, parser.unpaired
 
 
-def _check_onclick_handlers(content, filename):
-    """Rule 3: any onclick is forbidden; naming a FORBIDDEN_JS handler is a
-    hard error, any other non-empty onclick is a warning."""
-    warnings = []
-    forbidden = 0
-    for val in re.findall(r'onclick="([^"]*)"', content):
-        val = val.strip()
-        if not val:
+def check_forbidden_classes(root):
+    used = {c for n in root.walk() for c in n.classes}
+    return [f'forbidden class .{c}' for c in sorted(used & FORBIDDEN_CLASSES)]
+
+
+def check_quizzes(root):
+    """main.js compares the chosen radio's value with data-correct."""
+    problems = []
+    for node in root.walk():
+        if 'data-quiz' not in node.attrs:
+            if 'quiz-container' in node.classes:
+                problems.append('quiz: .quiz-container has no data-quiz attribute')
             continue
-        matched_forbidden = False
-        for name in FORBIDDEN_JS:
-            if name in val:
-                print(f'ERROR: forbidden handler {name}() in onclick attr in {filename}')
-                forbidden += 1
-                matched_forbidden = True
-        if not matched_forbidden:
-            # Any non-empty onclick is forbidden per contract
-            print(f'WARN: non-empty onclick="{val[:40]}" in {filename} — use event listeners instead')
-            warnings.append(f'onclick in {filename}')
-    return warnings, forbidden
+        radios = [n.attrs for n in node.walk()
+                  if n.tag == 'input' and n.attrs.get('type', '').lower() == 'radio']
+        values = [r.get('value', '') for r in radios]
+        names = {r.get('name', '') for r in radios}
+        if len(radios) < 2:
+            problems.append('quiz: needs at least two <input type="radio"> options')
+        elif '' in values or len(set(values)) != len(values):
+            problems.append('quiz: every option needs its own non-empty value')
+        elif '' in names or len(names) != 1:
+            problems.append('quiz: all options need the same non-empty name')
+        elif node.attrs.get('data-correct', '') not in values:
+            problems.append('quiz: data-correct must equal one option value')
+        if not any('quiz-feedback' in n.classes for n in node.walk()):
+            problems.append('quiz: missing <div class="quiz-feedback"></div>')
+    return problems
 
 
-def _check_undefined_classes(used_classes, defined_classes, filename):
-    """Rule 4: warn on undefined classes (not forbidden, just absent from
-    styles.css). `language-*` tokens are owned by Prism (rule 7 vets the
-    allow-list); skip them here so the styles.css check doesn't double-flag."""
-    warnings = []
-    for cls in sorted(used_classes):
-        if cls.startswith('language-'):
-            continue
-        if cls not in FORBIDDEN_CLASSES and cls not in defined_classes:
-            msg = f'WARN: class .{cls} used in {filename} not in styles.css'
-            print(msg)
-            warnings.append(msg)
-    return warnings
+def check_classes(root, defined_classes):
+    used = {c for n in root.walk() for c in n.classes if not c.startswith('language-')}
+    return [f'class .{c} not in styles.css'
+            for c in sorted(used - defined_classes - FORBIDDEN_CLASSES)]
 
 
-def _check_undefined_css_vars(content, defined_css_vars, filename):
-    """Rule 5: check undefined CSS variables."""
-    warnings = []
-    for var in sorted(extract_css_vars(content)):
-        if var not in defined_css_vars:
-            msg = f'WARN: undefined CSS var {var} in {filename}'
-            print(msg)
-            warnings.append(msg)
-    return warnings
+def check_css_vars(root, defined_vars):
+    used = {v for n in root.walk()
+            for v in re.findall(r'var\(\s*(--[\w-]+)', n.attrs.get('style', ''))}
+    return [f'undefined CSS var {v}' for v in sorted(used - defined_vars)]
 
 
-def _check_aria_describedby(content, filename):
-    """Rule 6: aria-describedby targets must exist in the same file."""
-    warnings = []
-    for tip_id in re.findall(r'aria-describedby="([^"]*)"', content):
-        if tip_id and not re.search(r'id="' + re.escape(tip_id) + r'"', content):
-            msg = f'WARN: aria-describedby="{tip_id}" has no matching id in {filename}'
-            print(msg)
-            warnings.append(msg)
-    return warnings
+def check_describedby(root):
+    ids = {n.attrs['id'] for n in root.walk() if 'id' in n.attrs}
+    wanted = {t for n in root.walk() for t in n.attrs.get('aria-describedby', '').split()}
+    return [f'aria-describedby="{t}" has no matching id' for t in sorted(wanted - ids)]
 
 
-def _check_language_allowlist(content, filename):
-    """Rule 7: check Prism language classes against allow-list."""
-    warnings = []
-    for lang in re.findall(r'class="language-([\w-]+)"', content):
-        if lang not in ALLOWED_LANGUAGES:
-            msg = f'WARN: language-{lang} not in allow-list in {filename}'
-            print(msg)
-            warnings.append(msg)
-    return warnings
+def check_languages(root):
+    used = {c[len('language-'):] for n in root.walk() for c in n.classes
+            if c.startswith('language-')}
+    return [f'language-{lang} not in allow-list' for lang in sorted(used - ALLOWED_LANGUAGES)]
 
 
-def _check_diagram_first(screen_blocks, filename):
-    """Rule 8: inside each <section class="screen">, if a <pre class="mermaid">
-    exists, it must be the first non-whitespace element inside
-    <div class="screen__body">."""
-    warnings = []
-    for screen_idx, screen in enumerate(screen_blocks, start=1):
-        if 'class="mermaid"' not in screen:
-            continue
-        body_m = re.search(r'<div class="screen__body">(.*)', screen, re.S)
-        if not body_m:
-            continue
-        body_content = body_m.group(1).strip()
-        first_tag_m = re.match(r'\s*<([^\s>]+)([^>]*)>', body_content)
-        if not first_tag_m:
-            continue
-        first_tag_full = first_tag_m.group(0)
-        if 'class="mermaid"' not in first_tag_full:
-            msg = (f'WARN: diagram-first violation in screen {screen_idx}'
-                   f' of {filename} (first element: {first_tag_full[:60]})')
-            print(msg)
-            warnings.append(msg)
-    return warnings
+def check_screens(root):
+    problems = []
+    screens = [n for n in root.walk() if 'screen' in n.classes]
+    for number, screen in enumerate(screens, start=1):
+        nodes = list(screen.walk())
+        for body in (n for n in nodes if 'screen__body' in n.classes):
+            first = body.elements()[:1]
+            if (any('mermaid' in n.classes for n in body.walk())
+                    and not (first and 'mermaid' in first[0].classes)):
+                problems.append(f'diagram-first violation in screen {number}')
+        if not any(n.tag in ('pre', 'table') or 'data-translator' in n.attrs
+                   or VISUAL_CLASSES & set(n.classes) for n in nodes):
+            problems.append(f'screen {number} has no visual element')
+        for node in nodes:
+            text = re.sub(r'\s+', ' ', node.text()).strip() if node.tag == 'p' else ''
+            if len(text) > MAX_PARAGRAPH:
+                problems.append(f'paragraph over {MAX_PARAGRAPH} characters in screen {number}')
+    return problems
 
 
-def lint_fragment(path, defined_classes, defined_css_vars, strict):
-    """Lint one fragment. Returns (warnings, forbidden_count)."""
-    warnings = []
-    forbidden = 0
-
-    try:
-        content = pathlib.Path(path).read_text(encoding='utf-8')
-    except OSError as e:
-        print(f'ERROR: cannot read {path}: {e}', file=sys.stderr)
-        return warnings, forbidden
-
-    filename = os.path.basename(path)
-
-    # 1. Collect all class tokens used in the fragment
-    used_classes = set()
-    for attr_val in re.findall(r'class="([^"]*)"', content):
-        for token in attr_val.split():
-            used_classes.add(token)
-
-    forbidden += _check_forbidden_classes(used_classes, filename)
-
-    onclick_warnings, onclick_forbidden = _check_onclick_handlers(content, filename)
-    warnings.extend(onclick_warnings)
-    forbidden += onclick_forbidden
-
-    warnings.extend(_check_undefined_classes(used_classes, defined_classes, filename))
-    warnings.extend(_check_undefined_css_vars(content, defined_css_vars, filename))
-    warnings.extend(_check_aria_describedby(content, filename))
-    warnings.extend(_check_language_allowlist(content, filename))
-
-    screen_blocks = re.findall(
-        r'<section class="screen">.*?</section>', content, re.S)
-    warnings.extend(_check_diagram_first(screen_blocks, filename))
-
-    # 9-11: readability rules, extracted to keep this function's branching
-    # shallow (see _check_visual_elements / _check_paragraph_length /
-    # _check_placeholders below).
-    warnings.extend(_check_visual_elements(screen_blocks, filename))
-    warnings.extend(_check_paragraph_length(screen_blocks, filename))
-    warnings.extend(_check_placeholders(content, filename))
-
-    return warnings, forbidden
+def check_placeholders(content):
+    # Uppercase only, so __init__ in quoted code is fine.
+    return [f'unfilled placeholder {t}'
+            for t in sorted(set(re.findall(r'__[A-Z][A-Z0-9_]*__', content)))]
 
 
-def _check_visual_elements(screen_blocks, filename):
-    """Rule 9: every screen should carry at least one visual primitive, not just text."""
-    warnings = []
-    visual_markers = ('class="mermaid"', 'data-translator', 'callout',
-                       'step-cards', 'badge-list', 'icon-rows',
-                       'quiz-container', '<pre', '<table')
-    for screen_idx, screen in enumerate(screen_blocks, start=1):
-        if not any(marker in screen for marker in visual_markers):
-            msg = f'WARN: screen {screen_idx} of {filename} has no visual element'
-            print(msg)
-            warnings.append(msg)
-    return warnings
+def check_duplicate_ids(root, seen, filename):
+    """seen maps id -> file. Modules share one page, so ids must not repeat."""
+    problems = []
+    for node in root.walk():
+        value = node.attrs.get('id')
+        if value and value in seen:
+            problems.append(f'id "{value}" is already used in {seen[value]}')
+        elif value:
+            seen[value] = filename
+    return problems
 
 
-def _check_paragraph_length(screen_blocks, filename):
-    """Rule 10: flag paragraphs over 600 characters (character count, not
-    words, so it works for CJK too)."""
-    warnings = []
-    for screen_idx, screen in enumerate(screen_blocks, start=1):
-        for p_content in re.findall(r'<p[^>]*>(.*?)</p>', screen, re.S):
-            stripped = re.sub(r'<[^>]+>', '', p_content)
-            stripped = re.sub(r'\s+', ' ', stripped).strip()
-            if len(stripped) > 600:
-                msg = (f'WARN: paragraph over 600 characters in screen '
-                       f'{screen_idx} of {filename}')
-                print(msg)
-                warnings.append(msg)
-    return warnings
-
-
-def _check_placeholders(content, filename):
-    """Rule 11: flag any leftover __PLACEHOLDER__ token. Lowercase dunders
-    such as __init__ in code are not flagged (uppercase-only)."""
-    warnings = []
-    for tok in sorted(set(re.findall(r'__[A-Z][A-Z0-9_]*__', content))):
-        msg = f'WARN: unfilled placeholder {tok} in {filename}'
-        print(msg)
-        warnings.append(msg)
-    return warnings
-
-
-def _load_style_definitions(templates_dir):
-    """Read styles.css and return (defined_classes, defined_css_vars)."""
-    css_path = templates_dir / 'styles.css'
-    if not css_path.exists():
-        print(f'WARN: styles.css not found at {css_path}', file=sys.stderr)
-        return set(), set()
-
-    css_text = css_path.read_text(encoding='utf-8')
-    defined_classes = extract_defined_classes(css_text)
-    # Extract all --var-name tokens declared in :root (or anywhere in CSS)
-    defined_css_vars = set(re.findall(r'(--[\w-]+)\s*:', css_text))
-    return defined_classes, defined_css_vars
-
-
-def _check_main_js_regression(templates_dir):
-    """Check that FORBIDDEN_JS names are not defined in main.js (regression
-    guard). Returns the forbidden count."""
-    js_path = templates_dir / 'main.js'
-    if not js_path.exists():
-        print(f'WARN: main.js not found at {js_path}', file=sys.stderr)
-        return 0
-
-    js_text = js_path.read_text(encoding='utf-8')
-    forbidden = 0
-    for name in sorted(FORBIDDEN_JS):
-        pattern = rf'\b(?:function\s+{name}|{name}\s*=|{name}\s*:)'
-        if re.search(pattern, js_text):
-            print(f'ERROR: forbidden JS handler {name} defined in templates/explain/main.js')
-            forbidden += 1
-    return forbidden
-
-
-def _parse_args(argv):
-    """Split argv into (fragment_paths, strict, no_lint)."""
-    strict = '--strict' in argv
-    no_lint = '--no-lint' in argv
-    paths = [a for a in argv if a not in ('--strict', '--no-lint')]
-    return paths, strict, no_lint
+def load_styles():
+    css_path = pathlib.Path(__file__).resolve().parents[2] / 'templates/explain/styles.css'
+    css = css_path.read_text(encoding='utf-8')
+    return set(re.findall(r'\.([\w-]+)', css)), set(re.findall(r'(--[\w-]+)\s*:', css))
 
 
 def main():
-    paths, strict, no_lint = _parse_args(sys.argv[1:])
-
-    if no_lint:
-        print('lint: skipped (--no-lint)')
-        sys.exit(0)
-
+    args = sys.argv[1:]
+    strict = '--strict' in args
+    security_only = '--no-lint' in args
+    paths = [a for a in args if a not in ('--strict', '--no-lint')]
     if not paths:
         print('explain-lint.py: no fragment files provided', file=sys.stderr)
-        sys.exit(0)
+        return 1
 
-    # Resolve template paths relative to repo root (script may be called from
-    # any working directory; we derive the root from this file's location).
-    script_dir = pathlib.Path(__file__).resolve().parent  # scripts/lib/
-    repo_root = script_dir.parent.parent                  # agent-flow/
-    templates_dir = repo_root / 'templates' / 'explain'
+    defined_classes, defined_vars = load_styles()
+    seen_ids = {}
+    n_errors = n_warnings = 0
+    for path in map(pathlib.Path, paths):
+        try:
+            content = path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError) as e:
+            print(f'ERROR: cannot read {path}: {e}')
+            n_errors += 1
+            continue
+        root, errors, unpaired = parse_fragment(content)
+        # Active content usually leaves tags unpaired too; then only the cause is named.
+        errors = [f'active content: {e}' for e in errors] or unpaired
+        warnings = []
+        if not security_only:
+            errors += check_forbidden_classes(root) + check_quizzes(root)
+            warnings = (check_classes(root, defined_classes)
+                        + check_css_vars(root, defined_vars)
+                        + check_describedby(root)
+                        + check_languages(root)
+                        + check_screens(root)
+                        + check_placeholders(content)
+                        + check_duplicate_ids(root, seen_ids, path.name))
+        for message in errors:
+            print(f'ERROR: {path.name}: {message}')
+        for message in warnings:
+            print(f'WARN: {path.name}: {message}')
+        n_errors += len(errors)
+        n_warnings += len(warnings)
 
-    defined_classes, defined_css_vars = _load_style_definitions(templates_dir)
-
-    total_warnings = []
-    total_forbidden = _check_main_js_regression(templates_dir)
-
-    for path in paths:
-        w, f = lint_fragment(path, defined_classes, defined_css_vars, strict)
-        total_warnings.extend(w)
-        total_forbidden += f
-
-    n_warn = len(total_warnings)
-    print(f'lint: {n_warn} warning{"s" if n_warn != 1 else ""}, {total_forbidden} forbidden')
-
-    if total_forbidden > 0:
-        sys.exit(1)
-    if strict and n_warn > 0:
-        sys.exit(1)
-    sys.exit(0)
+    if security_only:
+        print(f'lint: style rules skipped (--no-lint), {n_errors} errors')
+    else:
+        print(f'lint: {n_warnings} warnings, {n_errors} errors')
+    return 1 if n_errors or (strict and n_warnings) else 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

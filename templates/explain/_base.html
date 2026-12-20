@@ -28,12 +28,15 @@
     <p>
       This module lives at <code>.claude/explain-briefs/__SLUG__.md</code>.
       Edit <code>explain-out/status.json</code> and rerun
-      <code>/explain --revise __SLUG__</code> to iterate.
+      <code>/agent-flow:explain --revise __SLUG__</code> to iterate.
     </p>
   </footer>
 
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/prism.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/plugins/autoloader/prism-autoloader.min.js" data-autoloader-path="https://cdn.jsdelivr.net/npm/prismjs@1/components/"></script>
+  <!-- The hashes make the browser refuse a changed file. They need files that are in the npm
+       package: prism.min.js isn't, jsDelivr generates it and its bytes may change. The languages
+       that the autoloader fetches and Mermaid below can't be covered; their versions are exact. -->
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.30.0/prism.js" integrity="sha256-uAFFHZtMvxhXcVqX7K5ELibBEbq24Z/uDoPf2nDMKQA=" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.30.0/plugins/autoloader/prism-autoloader.min.js" integrity="sha256-AjM0J5XIbiB590BrznLEgZGLnOQWrt62s3BEq65Q/I0=" crossorigin="anonymous" data-autoloader-path="https://cdn.jsdelivr.net/npm/prismjs@1.30.0/components/"></script>
   <script>
 /* __SCRIPT__ */
   </script>
@@ -41,9 +44,10 @@
   <!-- Mermaid diagrams. Loaded from CDN so the rendered file stays small;
        diagrams degrade gracefully to their source code when offline. -->
   <script type="module">
-    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs';
     mermaid.initialize({
       startOnLoad: true,
+      securityLevel: 'strict',  // diagram text can quote an untrusted repository
       theme: 'base',
       themeVariables: {
         primaryColor: '#fdfaf4',

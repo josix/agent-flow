@@ -1,18 +1,20 @@
 #!/bin/bash
-# Guard wrapper for the AgentsView MCP server.
-# Resolves paths portably so the plugin.json mcpServers entry stays user-agnostic and degrades
-# gracefully when the agentsview CLI is not installed or opted out.
+# Launcher for the AgentsView MCP server.
+# Resolves the CLI from PATH so the plugin.json mcpServers entry works for any user.
+#
+# When the CLI is missing or opted out, this exits 0 without starting a server.
+# Claude Code then lists agentsview as failed; nothing else is affected. It may
+# keep that result for a while, so after installing the CLI, reconnect with /mcp.
 set -euo pipefail
 
-if [[ "${AGENT_FLOW_NO_AGENTSVIEW:-}" == "1" ]]; then
-  echo "info: AGENT_FLOW_NO_AGENTSVIEW=1 set — AgentsView MCP server disabled" >&2
+if [[ -n "${AGENT_FLOW_NO_AGENTSVIEW:-}" ]]; then
+  echo "info: AGENT_FLOW_NO_AGENTSVIEW is set, so the AgentsView MCP server was not started" >&2
   exit 0
 fi
 
-if ! command -v agentsview &>/dev/null; then
-  echo "ERROR: agentsview is not installed." >&2
-  echo "       See docs/guides/using-agentsview.md for install instructions." >&2
-  # Graceful degrade — MCP server simply unavailable, not 'failed'.
+if ! command -v agentsview >/dev/null 2>&1; then
+  echo "info: the agentsview CLI is not on PATH, so its MCP server was not started." >&2
+  echo "      Install it (see docs/guides/using-agentsview.md), then reconnect with /mcp." >&2
   exit 0
 fi
 

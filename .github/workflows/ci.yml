@@ -1,0 +1,88 @@
+# Checks for pull requests and main. Nothing here calls a model or needs a secret;
+# the evals in evals/ do, so they are run by hand (see evals/README.md).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    name: Validator and test suites (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS has /bin/bash 3.2 and BSD tools, Ubuntu has bash 5 and GNU tools;
+        # the scripts must run on both. Both images include jq, Node, Python and Chrome.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate the plugin and run every test suite
+        # --strict: a suite that is skipped because a tool is missing fails the job
+        run: /bin/bash scripts/validate-plugin.sh --strict
+
+  manifest:
+    name: claude plugin validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLAUDE_CODE_VERSION: 2.1.353
+      DISABLE_AUTOUPDATER: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Claude Code
+        run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+
+      - name: Validate plugin.json
+        run: claude plugin validate --strict .claude-plugin/plugin.json
+
+      - name: Validate the repository as a marketplace
+        run: claude plugin validate --strict .
+
+  docs:
+    name: Docs build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.4'
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Install the docs toolchain
+        # Not uvx: it ignores the hashes in a requirements file
+        run: |
+          uv venv "$RUNNER_TEMP/docs"
+          uv pip install --python "$RUNNER_TEMP/docs" --require-hashes --only-binary :all: -r .github/docs-requirements.txt
+
+      - name: Build documentation
+        run: '"$RUNNER_TEMP/docs/bin/mkdocs" build --strict -d site'
+        env:
+          NO_MKDOCS_2_WARNING: '1'

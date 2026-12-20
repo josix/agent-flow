@@ -1,0 +1,18 @@
+# The actions are pinned to commit SHAs, the docs packages to versions with hashes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+  # .github/docs-requirements.txt. One group, because the packages must fit together.
+  - package-ecosystem: pip
+    directory: /.github
+    schedule:
+      interval: monthly
+    groups:
+      docs:
+        patterns: ['*']
