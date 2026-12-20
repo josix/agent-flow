@@ -5,6 +5,20 @@ All notable changes to the Agent Flow plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-21
+
+Review runs use more agents than in 2.0.0: at least 16 instead of 10 in `standard` and 22 in `thorough`, with the full panel. At the cap the maximum is 76 (was 43) and 145 (was 57).
+
+### Added
+
+- Fresh re-review: before a run of `/orchestrate` ends `complete`, new reviewers read the whole diff without being told what was found or rejected before. `standard` needs one clean pass, `thorough` two in a row, `fast` none. A kept finding goes to a fix round and starts the count again
+- The gap `no_fresh_review`: a run ends `unverified` when a fresh reviewer gives no valid answer, even when asked again
+- The result reports what each reviewer raised and what was kept, the findings only the panel raised, what each fresh pass added, and how many agents ran (`history`, `fresh`, `agents`)
+
+### Changed
+
+- A clean first round no longer ends a `standard` or `thorough` run by itself
+
 ## [2.0.0] - 2026-12-20
 
 Upgrade notes: `docs/getting-started/installation.md#upgrading-from-114`. Delete old `.claude/observability/events.db*` and `events.jsonl` files; they may contain secrets.
