@@ -1,31 +1,28 @@
 # Intent Ledger
 
-Loaded on demand by `/orchestrate` Phase 6 (and the Research Short-Circuit) before emitting the completion promise (`<orchestration-complete>`, or `<research-report-complete>` on the research path).
+Read by `/orchestrate` Phase 6 and the research short-circuit. Emit this block before the completion tag, or at the end of the
+report when the run isn't complete. It shows the user how their request was understood and what was decided on the way,
+so they can spot a wrong turn.
 
-**Intent Ledger** — emit this block before the completion promise (`<orchestration-complete>`, or `<research-report-complete>` on the research path), sourcing
-intent fields from `.claude/orchestration.local.md` (persisted during Prompt
-Refinement via `--set-intent-*`/`--set-task-complexity`) and from what actually
-happened during this run. If a field is empty, render "none recorded". Be
-truthful for every gap-handler line: if a handler never fired, say so explicitly
-("none" / "not needed" / "skipped"). Do not fabricate. This ledger makes the
-otherwise-silent always-on gap-handlers (Gaps 4/5/6) and the conditional ones
-(1/2/3/7) observable in one place.
+Take the intent from `.claude/orchestration.local.md` and the rest from what happened in this run. Write "none recorded" for
+an empty field. If something didn't happen, say so; don't fill a line because it looks better filled. On the research route,
+write "not applicable (report only)" where a line concerns code changes.
 
 ```
 ## Intent Ledger
 
-**Captured intent** (from state file):
+**Captured intent**
 - Goal: <intent.goal>
 - Constraints: <intent.constraints or "none recorded">
 - Key assumptions: <intent.assumptions or "none recorded">
 - Task complexity: <task_complexity>
 
-**Gap-handlers that fired this run:**
-- Intent clarification (Gap 1): <"asked: <q>" | "not needed — task was clear">
-- Interpretation/rationale confirm (Gaps 2/3): <"shown & confirmed" | "shown & corrected: <what>" | "skipped — task_complexity != complex">
-- Lossless context pass-through (Gap 4): <"intent passed verbatim across phases" — always on>
-- Behavioral guardrails (Gap 5): <"no plan deviations" | "deviations flagged: <what>">
-- Assumption escalations (Gap 7): <"none" | one line per escalation: assumption → resolution>
-- Intent-fidelity review (Gap 6): <"PASS" | "intent-mismatch flagged: <what>, resolved in iteration N">
-- Environment gates (P1-2): <"none" | "environment-blocked: <what>, proceeded with caveat">
+**Decisions during this run**
+- Clarifying question: <"asked: <question> → <answer>" | "none needed">
+- Plan confirmation: <"confirmed" | "corrected: <what>" | "not asked (task was not complex)">
+- Contradicted assumptions: <"none" | one line each: assumption → resolution>
+- Deviations from the plan: <"none" | what and why>
+- Match with the intent: <"confirmed by review" | "mismatch found: <what>, fixed in round N" | "mismatch still open: <what>">
+- Checks that did not verify the change: <"none" | one line each: check, status, exact reason>
+- Reviewers that did not run: <"none" | review_degraded entries>
 ```

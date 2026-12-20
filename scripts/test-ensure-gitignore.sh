@@ -11,31 +11,42 @@ FAILED=0
 START_MARKER="# >>> agent-flow managed (do not edit) >>>"
 END_MARKER="# <<< agent-flow managed <<<"
 
+# The caller's environment must not change what the helper does
+unset AGENT_FLOW_NO_GITIGNORE CLAUDE_PROJECT_DIR
+
 run_helper() {
   bash "$HELPER" "$@"
 }
 
+# A sandbox inside a git work tree; the helper creates .gitignore only there
+git_sandbox() {
+  local dir
+  dir=$(mktemp -d)
+  git init -q "$dir"
+  echo "$dir"
+}
+
 # ---------------------------------------------------------------------------
-# Test 1: Fresh-create — empty dir, .gitignore created with all markers/patterns
+# Test 1: Fresh-create — empty git repo, .gitignore created with all markers/patterns
 # ---------------------------------------------------------------------------
-echo "Test 1: Fresh-create (empty dir)"
-SANDBOX=$(mktemp -d)
+echo "Test 1: Fresh-create (empty git repo)"
+SANDBOX=$(git_sandbox)
 run_helper --project-dir "$SANDBOX"
 if [[ ! -f "$SANDBOX/.gitignore" ]]; then
   echo "  ✗ .gitignore not created"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 else
   START_C=$(grep -cF "$START_MARKER" "$SANDBOX/.gitignore" || true)
   END_C=$(grep -cF "$END_MARKER" "$SANDBOX/.gitignore" || true)
   HAS_PATTERNS=true
-  for pat in '.claude/*.local.*' '.claude/codex/' '.claude/explain-briefs/' '.claude/observability/' 'graphify-out/' 'explain-out/'; do
-    grep -qF "$pat" "$SANDBOX/.gitignore" 2>/dev/null || { HAS_PATTERNS=false; break; }
+  for pat in '.claude/*.local.*' '.claude/codex/' '.claude/explain-briefs/' '.claude/observability/' 'graphify-out/' 'explain-out/' '.agentic-retrieval/' '.claude/agent-flow-diff/'; do
+    grep -qxF "$pat" "$SANDBOX/.gitignore" 2>/dev/null || { HAS_PATTERNS=false; break; }
   done
   if [[ "$START_C" -eq 1 && "$END_C" -eq 1 && "$HAS_PATTERNS" == true ]]; then
-    echo "  ✓ .gitignore created with both markers and all 6 patterns"
+    echo "  ✓ .gitignore created with both markers and all 8 patterns"
   else
     echo "  ✗ .gitignore missing markers or patterns (start_count=$START_C end_count=$END_C patterns=$HAS_PATTERNS)"
-    ((FAILED++))
+    FAILED=$((FAILED+1))
   fi
 fi
 rm -rf "$SANDBOX"
@@ -45,7 +56,7 @@ echo
 # Test 2: Idempotency — run twice, file byte-identical, exactly one block
 # ---------------------------------------------------------------------------
 echo "Test 2: Idempotency (run twice)"
-SANDBOX=$(mktemp -d)
+SANDBOX=$(git_sandbox)
 run_helper --project-dir "$SANDBOX"
 cp "$SANDBOX/.gitignore" "$SANDBOX/.gitignore.first"
 run_helper --project-dir "$SANDBOX"
@@ -55,11 +66,11 @@ if cmp -s "$SANDBOX/.gitignore.first" "$SANDBOX/.gitignore"; then
     echo "  ✓ File byte-identical after second run, exactly one START_MARKER"
   else
     echo "  ✗ START_MARKER count != 1 after second run (got $START_C)"
-    ((FAILED++))
+    FAILED=$((FAILED+1))
   fi
 else
   echo "  ✗ File changed on second run (not idempotent)"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -90,7 +101,7 @@ if [[ "$HAS_EXPLAIN" -ge 1 && "$START_C" -eq 1 && "$HAS_USER1" -ge 1 && "$HAS_US
   echo "  ✓ explain-out/ added, exactly one block, user lines preserved"
 else
   echo "  ✗ explain-out=$HAS_EXPLAIN start_count=$START_C node_modules=$HAS_USER1 dist=$HAS_USER2"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -117,7 +128,7 @@ if [[ "$LINES_OK" == true && "$ORDER_OK" == true ]]; then
   echo "  ✓ All seeded lines present in original relative order"
 else
   echo "  ✗ User content clobbered or order wrong (lines_ok=$LINES_OK order_ok=$ORDER_OK)"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -126,13 +137,13 @@ echo
 # Test 5: Opt-out — AGENT_FLOW_NO_GITIGNORE=1, no .gitignore created
 # ---------------------------------------------------------------------------
 echo "Test 5: Opt-out (AGENT_FLOW_NO_GITIGNORE=1)"
-SANDBOX=$(mktemp -d)
+SANDBOX=$(git_sandbox)
 AGENT_FLOW_NO_GITIGNORE=1 run_helper --project-dir "$SANDBOX"
 if [[ ! -f "$SANDBOX/.gitignore" ]]; then
   echo "  ✓ .gitignore not created when opt-out env var is set"
 else
   echo "  ✗ .gitignore was created despite AGENT_FLOW_NO_GITIGNORE=1"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -141,7 +152,7 @@ echo
 # Test 6: Repo-guard — agent-flow plugin.json present, no .gitignore created
 # ---------------------------------------------------------------------------
 echo "Test 6: Repo-guard (agent-flow plugin.json)"
-SANDBOX=$(mktemp -d)
+SANDBOX=$(git_sandbox)
 mkdir -p "$SANDBOX/.claude-plugin"
 printf '{"name":"agent-flow","version":"1.0.0"}\n' > "$SANDBOX/.claude-plugin/plugin.json"
 run_helper --project-dir "$SANDBOX"
@@ -149,7 +160,7 @@ if [[ ! -f "$SANDBOX/.gitignore" ]]; then
   echo "  ✓ .gitignore not created inside agent-flow repo"
 else
   echo "  ✗ .gitignore was created despite repo guard"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -172,7 +183,7 @@ if [[ "$HAS_CUSTOM" -ge 1 && "$HAS_START" -eq 1 && "$HAS_END" -eq 1 && "$ENDS_NE
   echo "  ✓ Seeded line intact, block appended with markers, file ends with newline"
 else
   echo "  ✗ custom=$HAS_CUSTOM start=$HAS_START end=$HAS_END ends_newline=$ENDS_NEWLINE"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -223,7 +234,7 @@ if [[ "$PASS" == true ]]; then
   echo "  ✓ Exactly one block, byte-identical on run2, markers are CRLF"
 else
   echo "  ✗ $FAIL_REASON"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -262,7 +273,7 @@ if [[ "$PASS" == true ]]; then
   echo "  ✓ User lines preserved, fresh block appended, idempotent on run2"
 else
   echo "  ✗ $FAIL_REASON"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
 echo
@@ -301,9 +312,70 @@ if [[ "$PASS" == true ]]; then
   echo "  ✓ User lines after an orphan START preserved, idempotent across runs"
 else
   echo "  ✗ $FAIL_REASON"
-  ((FAILED++))
+  FAILED=$((FAILED+1))
 fi
 rm -rf "$SANDBOX"
+echo
+
+# ---------------------------------------------------------------------------
+# Test 11: Symlinked .gitignore — link and its target both stay as they were
+# ---------------------------------------------------------------------------
+echo "Test 11: Symlinked .gitignore (existing and dangling target)"
+SANDBOX=$(git_sandbox)
+OUTSIDE=$(mktemp -d)
+printf 'shared/\n' > "$OUTSIDE/ignore"
+ln -s "$OUTSIDE/ignore" "$SANDBOX/.gitignore"
+run_helper --project-dir "$SANDBOX" 2>/dev/null
+LINKED=$(readlink "$SANDBOX/.gitignore" || true)
+CONTENT=$(cat "$OUTSIDE/ignore")
+rm -f "$SANDBOX/.gitignore"
+ln -s "$OUTSIDE/missing" "$SANDBOX/.gitignore"
+run_helper --project-dir "$SANDBOX" 2>/dev/null
+if [[ "$LINKED" == "$OUTSIDE/ignore" && "$CONTENT" == "shared/" && -L "$SANDBOX/.gitignore" && ! -e "$OUTSIDE/missing" ]]; then
+  echo "  ✓ Links kept, targets untouched"
+else
+  echo "  ✗ link=$LINKED content=$CONTENT"
+  FAILED=$((FAILED+1))
+fi
+rm -rf "$SANDBOX" "$OUTSIDE"
+echo
+
+# ---------------------------------------------------------------------------
+# Test 12: Outside git — no .gitignore created; an existing one is still updated
+# ---------------------------------------------------------------------------
+echo "Test 12: Outside a git work tree"
+SANDBOX=$(mktemp -d)
+run_helper --project-dir "$SANDBOX"
+CREATED=false
+[[ -e "$SANDBOX/.gitignore" ]] && CREATED=true
+printf 'mine/\n' > "$SANDBOX/.gitignore"
+run_helper --project-dir "$SANDBOX"
+if [[ "$CREATED" == false ]] && grep -qxF 'mine/' "$SANDBOX/.gitignore" && grep -qxF "$END_MARKER" "$SANDBOX/.gitignore"; then
+  echo "  ✓ Not created, existing file updated"
+else
+  echo "  ✗ created=$CREATED or existing file not updated"
+  FAILED=$((FAILED+1))
+fi
+rm -rf "$SANDBOX"
+echo
+
+# ---------------------------------------------------------------------------
+# Test 13: a symlink planted at the guessable temp name is not followed
+# ---------------------------------------------------------------------------
+echo "Test 13: planted temp-file symlink"
+for existing in no yes; do
+  SANDBOX=$(git_sandbox)
+  echo precious > "$SANDBOX/victim"
+  if [[ "$existing" == yes ]]; then printf 'mine/\n' > "$SANDBOX/.gitignore"; fi
+  bash -c 'ln -s "$1/victim" "$1/.gitignore.tmp.$$"; exec bash "$2" --project-dir "$1"' _ "$SANDBOX" "$HELPER"
+  if [[ "$(cat "$SANDBOX/victim")" == precious && ! -L "$SANDBOX/.gitignore" ]] && grep -qxF "$END_MARKER" "$SANDBOX/.gitignore"; then
+    echo "  ✓ link target untouched, .gitignore written (existing file: $existing)"
+  else
+    echo "  ✗ wrote through the planted link (existing file: $existing)"
+    FAILED=$((FAILED+1))
+  fi
+  rm -rf "$SANDBOX"
+done
 echo
 
 # ---------------------------------------------------------------------------

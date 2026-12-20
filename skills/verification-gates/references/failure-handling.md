@@ -1,368 +1,64 @@
 # Failure Handling
 
-Comprehensive protocols for handling verification failures in the multi-agent orchestration system.
-
----
-
-## 1. Failure Classification
-
-### Failure Severity Levels
-
-| Severity | Description | Action | Blocking |
-|----------|-------------|--------|----------|
-| CRITICAL | Security or data risk | Immediate stop | Yes |
-| BLOCKING | Functionality broken | Stop, fix required | Yes |
-| WARNING | Potential issue | Retry or document | Conditional |
-| INFO | Non-critical notice | Log and continue | No |
-
-### Failure Type Matrix
-
-| Failure Type | Severity | Typical Cause | Primary Action |
-|--------------|----------|---------------|----------------|
-| Test Failure | BLOCKING | Code bug or test bug | Fix and re-run |
-| Type Error | BLOCKING | Type mismatch, missing types | Resolve type issues |
-| Lint Error | BLOCKING | Style violation, code smell | Auto-fix or manual |
-| Build Failure | BLOCKING | Compilation error, missing dep | Fix source issue |
-| Security Alert | CRITICAL | Credential exposure, vuln | Remove/rotate immediately |
-| Timeout | WARNING | Slow tests, resource issue | Retry or optimize |
-| Flaky Test | WARNING | Race condition, timing | Fix test stability |
-| Environment/Inconclusive | WARNING | Interpreter/dependency-version mismatch (requires-python, env-provisioned ModuleNotFoundError) | Report as environment-blocked; warn-and-proceed; do NOT route to Loid |
-
-These are gate-failure labels for Alphonse's verification. They are separate from the ERROR/WARNING/INFO review-finding scale, and nothing parses them; the machine-read verdict is `### Overall: VERIFIED | FAILED | ENVIRONMENT_BLOCKED`.
-
-### Environment-Blocked Triage Rule
-
-A gate failure is **environment-blocked** ONLY when it is caused by the runtime environment itself — a wrong interpreter version or an externally-provisioned dependency that the change did not introduce. A missing or broken module that belongs to the repo (i.e. the code change should have declared/installed it) is a **code defect** (BLOCKING → route to Loid), not environment-blocked.
-
-**Anti-laundering discriminator:** do not classify a failure as environment-blocked just because it is inconvenient to fix. The exact error signature MUST be cited when reporting environment-blocked (e.g. `requires-python >=3.10` vs the interpreter actually running `python 3.9`). If the error cannot be tied to a specific environment/interpreter mismatch signature, treat it as a code defect instead.
-
----
-
-## 2. Escalation Protocols
-
-### Standard Escalation Path
-
-```
-Failure Detected
-      |
-      v
-[Alphonse Reports ### Overall]
-      |
-      +--> VERIFIED ------------> proceed
-      |
-      +--> FAILED --------------> [Loid Fixes] --> [Re-verify]
-      |                           (capped review-fix rounds; at the cap,
-      |                            open failures go to the Phase 6 report)
-      |
-      +--> ENVIRONMENT_BLOCKED -> warn and proceed (not routed to Loid)
-```
-
-### Escalation Decision Matrix
-
-| Condition | Route to | Reason |
-|-----------|----------|--------|
-| Single test failure | Loid | Simple code fix |
-| Multiple related failures | Loid | Pattern issue |
-| Type system conflicts | Loid (Lawliet re-reviews the fix in the next round) | Architecture concern |
-| Security vulnerability | Loid; if still open at the cap, the orchestrator pauses for the user (unsafe to ship) | Security review needed |
-| Build system failure | Loid; if it needs a redesign, Loid returns an `<escalation>` block and the user decides | May need redesign |
-| Persistent flakiness | Loid (fix the test) after the 3-run flaky check | Root cause analysis |
-| Environment/version mismatch | None (report environment-blocked, warn-and-proceed) | Not a code defect — Loid cannot fix the local interpreter |
-
----
-
-## 3. Failure Response Protocols
-
-### Test Failure Protocol
-
-```
-1. Capture full test output
-2. Identify failing test(s)
-3. Determine if failure is:
-   a. Related to recent changes -> Fix code
-   b. Pre-existing failure -> Document and investigate
-   c. Test bug -> Fix test
-4. Apply fix
-5. Re-run verification
-6. Document resolution
-```
-
-**Test Failure Checklist**:
-- [ ] Full error output captured
-- [ ] Failing test identified
-- [ ] Root cause determined
-- [ ] Fix applied
-- [ ] Re-verification passed
-- [ ] Resolution documented
-
-### Type Error Protocol
-
-```
-1. Parse type error messages
-2. Identify affected files and locations
-3. Determine error category:
-   a. Missing type definitions
-   b. Type mismatch
-   c. Null/undefined handling
-   d. Generic type issues
-4. Apply appropriate fix
-5. Run type check again
-6. Verify no cascading errors
-```
-
-**Type Error Categories and Fixes**:
-
-| Error Pattern | Likely Fix |
-|---------------|------------|
-| "Property X does not exist" | Add property to interface |
-| "Type X is not assignable to Y" | Fix type or add cast |
-| "Object is possibly undefined" | Add null check |
-| "Argument of type X" | Fix function signature or call |
-
-### Lint Error Protocol
-
-```
-1. Review lint errors
-2. Categorize by type:
-   a. Auto-fixable -> Run auto-fix
-   b. Manual fix needed -> Apply fix
-   c. Rule exception needed -> Document and disable
-3. Re-run lint
-4. Verify no new errors introduced
-```
-
-**Auto-Fix Capabilities**:
-
-| Issue Type | Auto-Fix Command | When Safe |
-|------------|------------------|-----------|
-| Formatting | `prettier --write` | Always |
-| Import order | `eslint --fix` / `isort` | Always |
-| Unused imports | `eslint --fix` | Usually |
-| Spacing/indentation | `eslint --fix` | Always |
-| Complex logic | Manual only | Never auto-fix |
-
-### Build Failure Protocol
-
-```
-1. Capture full build output
-2. Identify failure point
-3. Common causes:
-   a. Missing dependencies -> Install
-   b. Syntax errors -> Fix source
-   c. Configuration issues -> Fix config
-   d. Version conflicts -> Resolve deps
-4. Apply fix
-5. Clean and rebuild
-6. Verify build artifacts
-```
-
----
-
-## 4. Security Alert Handling
-
-### Immediate Actions
-
-When security alert detected:
-
-```
-CRITICAL: Security Alert Detected
-      |
-      v
-1. STOP all other verification
-      |
-      v
-2. Assess exposure risk
-   - What was exposed?
-   - Is it in version control?
-   - Was it pushed to remote?
-      |
-      v
-3. Remediate immediately
-   - Remove sensitive data
-   - Rotate credentials if needed
-   - Update .gitignore
-      |
-      v
-4. Document incident
-      |
-      v
-5. Resume verification
-```
-
-### Sensitive File Patterns
-
-Files that trigger security gate:
-
-```
-*.env
-*.env.*
-*credentials*
-*secret*
-*.pem
-*.key
-*id_rsa*
-*id_ed25519*
-*.p12
-*.pfx
-*password*
-*token*
-```
-
-### Blocked Operations
-
-Operations blocked without explicit approval:
-
-- Committing files matching sensitive patterns
-- Writing to system paths (`/etc/`, `/usr/`, `/var/`)
-- Modifying authentication/authorization code
-- Adding new external dependencies without review
-
----
-
-## 5. Retry Strategies
-
-### Automatic Retry Conditions
-
-| Condition | Max Retries | Delay | Action |
-|-----------|-------------|-------|--------|
-| Timeout | 2 | 30s | Retry with extended timeout |
-| Flaky test | 3 | 5s | Retry immediately |
-| Network error | 3 | 10s | Retry with backoff |
-| Resource limit | 1 | 60s | Wait and retry |
-
-### Retry Decision Logic
-
-```
-function shouldRetry(failure):
-    if failure.type == SECURITY:
-        return false  # Never retry security failures
-
-    if failure.retryCount >= failure.maxRetries:
-        return false  # Exhausted retries
-
-    if failure.type in [TIMEOUT, FLAKY, NETWORK]:
-        return true   # Retriable failures
-
-    return false      # Other failures need fixing
-```
-
-### Flaky Test Handling
-
-```
-1. Run test 3 times
-2. Track pass/fail pattern
-3. If inconsistent (some pass, some fail):
-   a. Mark as flaky
-   b. Report to user
-   c. Suggest fix approaches
-4. If consistently fails:
-   a. Treat as real failure
-   b. Require fix
-```
-
----
-
-## 6. Recovery Procedures
-
-### After Test Fix
-
-```
-1. Run failing test in isolation
-2. Run related test file
-3. Run full test suite
-4. Verify no regressions
-```
-
-### After Type Fix
-
-```
-1. Run type check on changed files
-2. Run full type check
-3. Verify no new type errors
-4. Check for runtime implications
-```
-
-### After Build Fix
-
-```
-1. Clean build artifacts
-2. Fresh install dependencies
-3. Run full build
-4. Verify build outputs
-5. Run tests against build
-```
-
----
-
-## 7. Documentation Requirements
-
-### Failure Documentation Format
-
-```
-## Verification Failure Report
-
-### Failure Details
-- Type: [Test/Type/Lint/Build/Security]
-- Severity: [CRITICAL/BLOCKING/WARNING]
-- Time: [timestamp]
-- Command: [command that failed]
-
-### Error Output
-[Full error message]
-
-### Root Cause
-[Analysis of why it failed]
-
-### Resolution
-[What was done to fix it]
-
-### Prevention
-[How to prevent similar failures]
-```
-
-### When Documentation Required
-
-- All CRITICAL failures
-- BLOCKING failures taking > 30 minutes to resolve
-- Recurring failures (3+ times)
-- Failures requiring architecture changes
-
----
-
-## 8. Override Procedures
-
-### When Overrides Are Permitted
-
-Verification can ONLY be skipped when:
-
-1. **User explicitly requests skip** - Must be documented
-2. **No code changes were made** - Documentation-only tasks
-3. **Task is purely exploratory** - No production impact
-
-### Override Documentation Required
-
-```
-## Verification Override
-
-Reason: [Explicit reason for skipping]
-Requested by: [User or escalation source]
-Risk Assessment: [Low/Medium/High]
-Compensating Controls: [What will catch issues later]
-Approval: [Who approved the override]
-```
-
-### Override Audit Trail
-
-All overrides must be:
-- Logged with timestamp
-- Associated with task/commit
-- Reviewable by team leads
-- Subject to periodic audit
-
----
-
-## See Also
-
-- [SKILL.md](../SKILL.md) - Main verification gates documentation
-- [verification-commands.md](verification-commands.md) - Complete command reference
-- [project-detection.md](project-detection.md) - Project type detection
+Read by `/orchestrate` when a run returns anything but a clean `complete`.
+
+## What to do with each workflow status
+
+| Status | Meaning |
+|---|---|
+| `complete` | Every configured check passed on the reviewed files, and nothing is open |
+| `capped` | Blocking findings remain and no fix round is left |
+| `unverified` | Nothing to fix, but the checks don't prove that the change works; `gap` says why |
+| `escalation` | Loid found that the code contradicts an assumption the plan depends on |
+| `blocked` | The run couldn't proceed |
+
+The next step for each is only in the command, in its table "What came back?". This file helps to explain a result and
+to judge a failed check.
+
+## Why a run is `unverified`
+
+| `gap` | What it means | What helps |
+|---|---|---|
+| `environment_blocked` | The environment stopped a check | Give the user the exact error line and what would fix it |
+| `tool_missing` | A configured tool isn't installed | Name the tool; the user installs it |
+| `preexisting_failures` | The only failures were there before this change | Name them. Fixing them is a separate task unless the user wants it now |
+| `no_evidence` | No usable result, even after one retry, or the reviewed files changed after the review | Say what was missing, for example that the checks ran in another directory. If `reason` names reviewed files that the checks rewrite, such as `junit.xml`, the user ignores them in git or removes them |
+| `no_review` | Lawliet didn't show that he read the diff under review, even when asked again | The checks passed but nobody vouches for the code. Relaunch once, or name it and let the user review the diff |
+| `objection` | Lawliet returned NEEDS_CHANGES without a finding. One of his checks seemed to explain it, but that check is fine now | Quote his words from `reason` and let the user decide: they name a problem that nobody has answered |
+| `nothing_configured` | The project has no check to run | Say so, and describe how the change could be checked by hand |
+
+The change may well be fine. Say what is known, what isn't, and the one command that would settle it.
+
+## Environment or defect?
+
+Report an environment block only when the environment alone causes the failure and the change didn't introduce it: a
+wrong interpreter version, a service that can't be reached, a dependency provisioned outside the repository. Cite the
+command and the exact error line, for example `requires-python >=3.10` while `python --version` prints 3.9.
+
+A module that the change should have added or declared is a defect, and so is an error you can't tie to the
+environment. When in doubt, call it `failed`: a wrong "environment" hides a bug, while a wrong "failed" costs one fix
+round.
+
+## Pre-existing failures
+
+Claim this only after seeing the same failure on the code before the change. Extract that version to a temporary
+directory (`git archive <base> | tar -x -C <dir>`) instead of stashing or switching branches: other agents read the
+same files, and stashes are shared between worktrees.
+
+That copy has no installed dependencies and no withheld files such as `.env`, so a check can fail there for other
+reasons. The failure is pre-existing only if both show the same error message. If more commands fail than old failures
+are listed, at least one failure is new.
+
+## Flaky tests
+
+Rerun the test a few times and report how often it passed. A test that sometimes fails is `failed`: the pass rate
+tells Loid or the user where to look, but it isn't a pass. Don't rerun until it is green.
+
+The workflow treats it the same way: when a fix round changes no file, a failed check stays open even if it passes now. Files
+that the checks write, such as a test report, don't count as a change. After such a round the run stops as `capped`, because
+asking Loid for the same thing again wouldn't help.
+
+## Exposed secrets
+
+If a secret turns up in the change, stop and tell the user at once. It must be rotated, because removing it from the
+file doesn't remove it from history or from anyone who has read it. Name the file, never the value.

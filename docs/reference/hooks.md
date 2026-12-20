@@ -1,467 +1,113 @@
 # Hooks Reference
 
-Complete reference for the Agent Flow hook system, including all lifecycle events, matchers, and hook implementations.
-
-## Overview
-
-Hooks are automated actions that trigger at specific points in the Claude Code lifecycle. Agent Flow uses hooks to:
-
-- Nudge prompt refinement (never blocks)
-- Validate file writes
-- Gate completion on tests and type checks
-- Load project context
-- Log observability events
-
-## Hook Architecture
-
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant C as Claude Code
-    participant H as Hook System
-    participant A as Agent
-    participant T as Tool
+Agent Flow registers four hooks in `hooks/hooks.json`. They need `jq`; without it they do nothing.
 
-    U->>C: Submit prompt
-    C->>H: UserPromptSubmit
-    H-->>C: optional additionalContext nudge
+| Event | Script | What it does |
+|---|---|---|
+| [UserPromptSubmit](#userpromptsubmit) | `hooks/scripts/refine-prompt-gate.sh` | Suggests clarifying a vague request |
+| [PreToolUse](#pretooluse) | `hooks/scripts/validate-changes.sh` | Refuses writes to sensitive files and system paths |
+| [SessionStart](#sessionstart) | `scripts/record-session-baseline.sh` | Records which commits already exist |
+| [Stop](#stop) | `hooks/scripts/verify-completion.sh` | Runs tests and type checks before Claude finishes |
 
-    C->>A: Delegate to agent
-    A->>H: PreToolUse
-    H-->>A: Allow (silent) / Deny
-    A->>T: Execute tool
-    T-->>A: Result
-    A->>H: PostToolUse
-    H-->>A: Event logged (observability)
-
-    A-->>C: Agent complete
-    C->>H: Stop (before completion)
-    H-->>C: Verification result
-    C->>U: Response
-```
+Hooks apply in every session where the plugin is active, not only during `/orchestrate`.
 
-## Hook Configuration
-
-Hooks are defined in `hooks/hooks.json`:
+## UserPromptSubmit
 
-```json
-{
-  "description": "Multi-agent orchestration hooks for verification and context",
-  "hooks": {
-    "UserPromptSubmit": [...],
-    "PreToolUse": [...],
-    "PostToolUse": [...],
-    "SubagentStop": [...],
-    "SessionEnd": [...],
-    "SessionStart": [...],
-    "Stop": [...]
-  }
-}
-```
+A fixed script, not a model call. It never blocks. When a short, one-line prompt begins by asking for a code change ("fix ...", "please add ...") but names no file, path, identifier or quoted text, it adds a note for Claude: state the assumption and go on, or ask one question if the possible readings lead to different work.
 
-All command strings quote the script path (`bash "${CLAUDE_PLUGIN_ROOT}/..."`) so plugin installs under paths containing spaces still work.
+It stays silent for questions and explanations, for notifications, for follow-ups such as "fix it", for prompts about pull requests, issues, tests or builds, for anything longer than 20 words, and while an `/orchestrate` run of the last 24 hours is active.
 
-!!! note "Removed hooks"
-    The following entries were removed because they were no-ops or actively harmful on current Claude Code:
+## PreToolUse
 
-    - **`enforce-delegation.sh` (PreToolUse)** — emitted only an invalid `message` field and never influenced behavior.
-    - **PostToolUse `prompt` hook on `Agent|Task`** — cost one Haiku call per subagent and falsely blocked background/fork agents.
-    - **Duplicate PostToolUse `validate-changes.sh`** — validation now runs once, in PreToolUse.
-    - **`TeammateIdle` / `TaskCompleted` (`teammate-idle-check.sh`, `task-completed-check.sh`)** — read fields (`teammate_role`, `task_status`) that do not exist in current hook input, so they never did anything.
+Runs before Write, Edit and NotebookEdit, and refuses the single tool call when the target is:
 
-## Hook Types
+| Target | Patterns, in any letter case |
+|---|---|
+| A path with a `..` segment | |
+| A sensitive file | `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `authorized_keys`, `.netrc`, `credentials`, `credentials.*`, `*.credentials`, `secrets.*`, `*.secret`, `*.secrets`, `service-account.json`, `service_account.json` |
+| Git settings that can run commands | `config`, `config.worktree` and `hooks/` inside `.git/`, including those of submodules and worktrees |
+| A system path | `/etc`, `/usr`, `/bin`, `/sbin`, `/var`, `/root`, `/System`, `/Library` |
 
-### Prompt Hooks
+Both the path as written and the path after following symlinks are checked.
 
-Agent Flow ships no prompt hooks; this is the generic Claude Code hook type. Prompt hooks use the LLM to analyze and potentially modify behavior:
-
-```json
-{
-  "type": "prompt",
-  "prompt": "Analyze this user prompt for task clarity...",
-  "timeout": 15
-}
-```
+Allowed although they match:
 
-**Properties:**
-- `prompt`: Instructions for the LLM
-- `timeout`: Maximum seconds to wait (optional)
+- Templates: `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, and the same endings for `.env.*`, `credentials.*` and `secrets.*`
+- Source files named `credentials.*` or `secrets.*`, such as `credentials.py`
+- Temporary directories under `/var/folders` and `/var/tmp`
+- Home and data directories that some systems keep under a system path: `/var/home`, `/var/srv`, `/var/mnt`, `/var/opt` and `/usr/home`. On macOS, `/System/Volumes/Data` is read as `/`, so your home is allowed there and `/etc` isn't
+- The open project itself when it is under `/usr/src`, `/usr/local/src` or `/var/www`
 
-### Command Hooks
+The hook sees only these three tools. A file written by a Bash command isn't checked.
 
-Command hooks execute shell scripts:
+## SessionStart
 
-```json
-{
-  "type": "command",
-  "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/verify-completion.sh\"",
-  "timeout": 300
-}
-```
+Writes the current commit and the tips of all local and remote-tracking branches to `session-baselines/` in the plugin's data directory (`CLAUDE_PLUGIN_DATA`). The Stop hook uses it to tell new commits from old ones. It prints nothing and adds no file to your project. If the directory isn't a Git repository yet, it records that, so commits after a later `git init` count as new. Records older than 30 days are deleted.
 
-**Properties:**
-- `command`: Shell command to execute
-- `timeout`: Maximum seconds to wait (optional)
+## Stop
 
-**Environment Variables:**
-- `CLAUDE_PLUGIN_ROOT`: Plugin installation directory
-- `CLAUDE_PROJECT_DIR`: Project root
-- `CLAUDE_ENV_FILE`: SessionStart only
+Runs the project's tests and type checks when Claude is about to finish, and blocks with the last lines of output if they fail. If they take longer than [285 seconds](#limits), it stops them and tells you. It runs no lint and no build.
 
-Hook input (tool name, `tool_input`, …) arrives as JSON on stdin.
+### When it runs
 
-## Lifecycle Events
+It does nothing when:
 
-### Core Lifecycle Events
+- nothing relevant changed: no uncommitted changes, and no new commits since the session started. Pushing a commit doesn't make it old, and commits you pull count as new. If there is no record of the session start, only uncommitted changes count
+- the same state already passed (cached in `.claude/.verify-completion-pass`). The state includes edits inside submodules and nested repositories
+- a workflow, subagent or teammate is still running. It runs when they are done. Background shells and monitors don't delay it
+- it has already blocked once in this turn
 
-The following hooks trigger during standard orchestration workflows.
+Markdown and reStructuredText files, `docs/` and `.claude/` don't count as changes. Other `*.txt` files do, because files such as `requirements.txt` affect the tests.
 
-#### UserPromptSubmit
+Outside a Git repository it can't detect changes, so it runs every time.
 
-Triggers when the user submits a message, before processing begins.
+If Claude entered a worktree of the same repository, both the project directory and the worktree are checked.
 
-**Use Cases:**
-- Prompt refinement nudge
-- Task classification
-- Orchestration detection
+### What it runs
 
-**Agent Flow Implementation:**
+| Project | Tests | Types |
+|---|---|---|
+| `package.json` | `npm test`, unless the script is npm's placeholder | `tsc --noEmit`, if `tsconfig.json` exists and TypeScript is installed in the project |
+| `pyproject.toml` or `setup.py` | `uv run pytest` with a `uv.lock`, else `pytest` if a `tests/` directory exists | `mypy .`, if `mypy.ini` exists and mypy is installed |
+| Any other | Only with `.claude/test-command` | None |
 
-```json
-{
-  "type": "command",
-  "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/refine-prompt-gate.sh\"",
-  "timeout": 10
-}
-```
+A repository with both markers gets both. A Python project that has never had tests passes when pytest collects none. If tests existed at the start of the session or in the last commit, it blocks.
 
-This is a **deterministic command hook** (`hooks/scripts/refine-prompt-gate.sh`), not an LLM prompt hook — it never blocks and never asks the LLM to judge clarity. It runs a fixed sequence of checks against the raw prompt text:
+### Settings
 
-1. **Notification skip** — if the prompt contains `<task-notification` or otherwise looks like a system-generated tag payload (any line that begins, after optional whitespace, with `<` followed by a letter — an HTML/XML-like tag such as `<command-name>`), exit silently. A prompt that merely starts with `<` and no letter (e.g. `<= 3 items`) is not skipped. This replaces the old LLM-judged "is this a notification" branch with a literal string check, so notifications can never produce stray meta-commentary that the harness surfaces as `Operation stopped by hook: <text>`.
-2. **Mid-orchestration skip (24h staleness guard)** — if `.claude/orchestration.local.md` exists, is `active: true`, `current_phase` is not `complete`, and was modified within the last 1440 minutes (24h), exit silently. This prevents the hook from nudging refinement mid-run, while a stale/abandoned state file (older than 24h, or already marked terminal) no longer suppresses the nudge for a genuinely new task. See `commands/orchestrate.md`'s Iteration Handling section for how the orchestrator marks a run terminal on abort.
-3. **Short pronoun follow-up skip** — prompts like "fix it", "update that", or any ≤4-word prompt containing `it`/`that`/`them`/`this`/`again` are never nudged, since they almost always refer to something already established in the conversation.
-4. **Refinement nudge** — if the prompt has a task verb (fix, implement, add, refactor, debug, build, create, update, change, modify) but no concrete-target token (filename with extension, path, CamelCase/snake_case identifier, or quoted string), emit an `additionalContext` payload telling the assistant to apply the prompt-refinement skill (ask one clarifying question only if scope is genuinely ambiguous; otherwise state an assumption and proceed).
-5. All other cases exit silently with no output.
+These files are read from the `.claude/` directory of the project, also when a worktree is checked:
 
-The hook is fail-open: if `jq` is unavailable or the prompt is empty, it exits 0 immediately. It never emits `decision: block`.
+| File | Effect |
+|---|---|
+| `.claude/test-command` | The first line that isn't a comment replaces the test command, in any type of project. In a project with both markers it replaces pytest, and `npm test` still runs |
+| `.claude/known-test-failures` | Failures that don't block, one full pytest test ID per line, including everything in the brackets of a parametrized test. New failures and errors still block, and so do a broken test collection and a run that didn't finish normally |
+| `.claude/skip-test-verification` | Turns the hook off while it exists. The first line is shown as the reason |
 
-#### PreToolUse
+!!! warning "The repository controls these files"
+    Git doesn't ignore them, so a repository can ship them, and a pull request or an agent can change them. `.claude/test-command` runs as shell code with your permissions whenever the hook fires. `.claude/skip-test-verification` turns the check off, and `.claude/known-test-failures` can hide a real failure. The project's own test scripts run in the same way. Before you work in a repository you don't trust, look at these files, and review changes to them as you would review a build script.
 
-Triggers before a tool is executed. Can block, modify, or allow the operation.
+### Limits
 
-**Matcher:** Tool name pattern (e.g., `Write|Edit`)
+**Time.** The tests and type checks of one stop share 285 seconds, including those of an entered worktree. At the limit the hook stops them and shows a notice that the work is not verified. It doesn't block, and it doesn't remember the state as passed, so the next stop tries again. Claude Code itself would end the hook after 300 seconds and drop its output. If your suite takes longer, put a faster command in `.claude/test-command`, for example only the unit tests. A process that a test detaches into its own process group, such as a daemon, isn't stopped.
 
-**Use Cases:**
-- Validate file paths
-- Block dangerous operations
+The hook is separate from the [evidence gate](../concepts/evidence-based-verification.md) of `/orchestrate`. It doesn't read agent reports, and the workflow doesn't read its result. It finishes silently when it finds nothing it can run, so silence doesn't prove that tests passed.
 
-**Agent Flow Implementation:**
+## Hook output
 
-```json
-{
-  "matcher": "Write|Edit",
-  "hooks": [
-    {
-      "type": "command",
-      "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/validate-changes.sh\"",
-      "timeout": 10
-    }
-  ]
-}
-```
+- PreToolUse refuses with `hookSpecificOutput.permissionDecision: "deny"`. `continue: false` would stop the whole session.
+- Stop blocks with `{"decision": "block", "reason": ..., "systemMessage": ...}`. It is silent otherwise, with two exceptions, each a `{"systemMessage": ...}` notice that blocks nothing: the bypass file exists, or the checks ran out of time.
+- Standard output holds one JSON object or nothing. Tool output goes to standard error.
 
-**validate-changes.sh:**
-- Denies path traversal (`..` as a path segment — filenames merely containing `..` are allowed)
-- Denies writes to sensitive files (`.env`, keys, credentials, secrets — see [validate-changes.sh](#validate-changessh))
-- Denies writes to system paths (`/etc`, `/usr`, `/bin`, ...), except temp dirs under `/var/folders` and `/var/tmp`
-- Denies via `hookSpecificOutput.permissionDecision: "deny"`, which rejects only that tool call (the old `continue: false` halted the whole session); silent on allow
+## Add or test a hook
 
-A second PreToolUse entry (`Agent|Task` → `log-event.sh preToolUse`) is part of the [observability hooks](#observability-hooks).
-
-#### PostToolUse
-
-Triggers after a tool completes execution.
-
-Agent Flow's only PostToolUse entry is the matcherless observability logger (`log-event.sh postToolUse`) — see [Observability Hooks](#observability-hooks). The former `Agent|Task` LLM prompt hook and the duplicate `Write|Edit` validate-changes entry were removed (see [Removed hooks](#hook-configuration)).
-
-#### SessionStart
-
-Triggers when a new Claude Code session begins.
-
-**Matcher:** `*` (matches all sessions)
-
-**Use Cases:**
-- Detect project type
-- Load project context
-- Set environment variables
-
-**Agent Flow Implementation:**
-
-```json
-{
-  "matcher": "*",
-  "hooks": [
-    {
-      "type": "command",
-      "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/load-project-context.sh\"",
-      "timeout": 10
-    },
-    {
-      "type": "command",
-      "command": "bash -c 'GRAPH_PATH=\"${CLAUDE_PROJECT_DIR:-$(pwd)}/graphify-out/graph.json\"; if [ -f \"$GRAPH_PATH\" ] && [ -n \"${CLAUDE_ENV_FILE:-}\" ]; then printf \"export AGENT_FLOW_GRAPH_PATH=%q\\n\" \"$GRAPH_PATH\" >> \"$CLAUDE_ENV_FILE\"; fi; exit 0'",
-      "timeout": 5
-    }
-  ]
-}
-```
-
-**load-project-context.sh detects:**
-- Project type (nodejs, python, rust, go, java)
-- Test framework (jest, pytest, cargo-test, etc.)
-- Available tooling (TypeScript, ESLint, Ruff)
-
-It also exports `PROJECT_TYPE`, `TEST_FRAMEWORK`, `HAS_TYPESCRIPT`, `HAS_ESLINT` and `HAS_RUFF`, and prints a "Project context loaded" `systemMessage`.
-
-**Graph path export (second command):**
-When `graphify-out/graph.json` exists in the project, exports `AGENT_FLOW_GRAPH_PATH` into `$CLAUDE_ENV_FILE`, which makes it available to later Bash tool commands and scripts in the session. The graphify MCP server doesn't read it — `scripts/start-graphify-mcp.sh` locates `graphify-out/graph.json` under the project directory itself. Exits silently when the graph or env file is absent.
-
-#### Stop
-
-Triggers before task completion, allowing verification gates.
-
-**Use Cases:** run tests and type checks before the session ends. The hook runs no lint and no build.
-
-**Agent Flow Implementation:**
-
-```json
-{
-  "hooks": [
-    {
-      "type": "command",
-      "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/verify-completion.sh\"",
-      "timeout": 300
-    }
-  ]
-}
-```
-
-**verify-completion.sh:**
-- **Change gate:** in a git repo with no uncommitted non-doc changes (excluding `*.md`, `*.rst`, `*.txt`, `docs/`, `.claude/`), exits instantly — Q&A and docs-only turns never run tests
-- **Pass cache:** stores the passing change fingerprint in `.claude/.verify-completion-pass`; an unchanged working tree is not re-verified
-- Runs `npm test` / `pytest` (npm's `"no test specified"` placeholder script is treated as no tests)
-- Runs `npx --no-install tsc --noEmit` only when `tsconfig.json` and `node_modules/.bin/tsc` both exist; runs `mypy .` only when `mypy` is on PATH and `mypy.ini` exists
-- The Node.js and Python checks are independent; a repo with both markers gets both
-- Silent on success (no `decision: approve` output), except the bypass, which prints a one-line `systemMessage` notice; tool output goes to stderr so stdout stays a single JSON object
-- Block reasons include the last 15 lines of the failing command's output
-- Blocks with an explicit reason if it cannot `cd` into the project directory (never runs checks from the wrong directory)
-- Builds all decision JSON via `jq`, so reasons containing quotes or special characters cannot corrupt the output
-
-**Advanced features:**
-1. **Bypass**: Create `.claude/skip-test-verification` file to skip all verification (first line = reason; prints `Test verification bypassed: <reason>` as a systemMessage)
-2. **Custom test commands** (Python projects only): Create `.claude/test-command` file to override default test command; the hook appends ` --tb=short` (or ` --tb=no -q` with known failures), so the command must accept pytest flags
-3. **Known failures** (Python projects only): Create `.claude/known-test-failures` file with expected failures (one per line, # for comments), matched against pytest `FAILED <id>` lines
-4. **uv support**: Uses `uv run pytest` when uv is available and `uv.lock` exists
-5. **Priority** (Python projects only, detected by `pyproject.toml` or `setup.py`): `.claude/test-command` > `uv run pytest` (uv installed and `uv.lock` present) > `pytest` (installed and a `tests/` directory exists). An empty or comment-only `.claude/test-command` falls through to these defaults
-
-**Security note — `.claude/test-command` is a trust boundary.** The file's first non-comment line is executed verbatim via `bash -c` with the Stop hook's privileges. Anyone (or any tool) with write access to `.claude/` can execute arbitrary commands when the hook fires. Treat `.claude/` with the same review discipline as build scripts; never populate `test-command` from untrusted input.
-
-### Team Orchestration Events (removed)
-
-Earlier versions registered `TeammateIdle` (`teammate-idle-check.sh`) and `TaskCompleted` (`task-completed-check.sh`) hooks for `/team-orchestrate`. Both were removed: they read `teammate_role` / `task_status` fields that do not exist in current hook input, so they never validated anything. `/team-orchestrate` itself is deprecated and forwards to `/orchestrate`.
-
-## Hook Scripts
-
-### validate-changes.sh
-
-Validates file operations for security. Registered on PreToolUse (`Write|Edit`) only.
-
-**Checks:**
-| Check | Pattern | Action |
-|-------|---------|--------|
-| Path traversal | `..` as a path segment (`/../`) | Deny |
-| Environment files | `.env`, `.env.*`, `*.env` | Deny |
-| Key files | `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*` | Deny |
-| Credential/secret files | `credentials`, `credentials.*`, `*.credentials`, `secrets.*`, `*.secret`, `*.secrets` | Deny |
-| System paths | `/etc/*`, `/usr/*`, `/bin/*`, `/sbin/*`, `/var/*`, `/root/*` (except `/var/folders/*`, `/var/tmp/*`) | Deny |
-
-Sensitive-file patterns match the file's basename, so names like `secret_santa.py` or `credentials_test.go` are no longer falsely blocked.
-
-**Output:**
-- Allow: no output, exit 0
-- Deny: `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}`, exit 0 — rejects only that tool call (the old `"continue": false` halted the entire session)
-- Fails open (exit 0) when `jq` is unavailable
-
-### verify-completion.sh
-
-Runs verification gates before task completion.
-
-**Process:**
-1. Skip if `stop_hook_active` is set, or a `.claude/skip-test-verification` bypass file exists (prints a one-line notice)
-2. `cd` into the project directory — if inaccessible, block with `Verification failed: project directory inaccessible`
-3. In a git repo: exit immediately if there are no uncommitted non-doc changes, or if the change fingerprint matches the cached pass in `.claude/.verify-completion-pass`
-4. Detect project type from markers and run the appropriate test command
-5. Run type checking only when a project-local `tsc` or `mypy` + `mypy.ini` is available
-6. On failure, block with a reason that includes the last 15 lines of output; on success, record the fingerprint and exit silently
-
-**Project Detection:**
-| Marker | Project Type | Test Command |
-|--------|--------------|--------------|
-| `package.json` | Node.js | `npm test` (skipped for npm's `"no test specified"` placeholder) |
-| `pyproject.toml` / `setup.py` | Python | `.claude/test-command` > `uv run pytest` (with `uv.lock`) > `pytest` (with `tests/`) |
-
-Only Node.js and Python are checked; other stacks pass the Stop hook unchecked.
-
-## Observability Hooks
-
-Four hooks feed the live observability sink. They write events to `.claude/observability/events.db` in the background; if the database is locked they fall back to `.claude/observability/events.jsonl`. They run async and do not block orchestration.
-
-The live sink is implemented by `hooks/scripts/log-event.py`, invoked via the thin wrapper `hooks/scripts/log-event.sh` (which resolves a Python interpreter — preferring the plugin's `.venv` — and execs the Python sink). The separate `scripts/analyze/analyze.py` is the **offline** load/report tool (subcommands: `load`, `report`, `sessions`, `sql`, `label`, `export`, `retention`); it is not wired into any hook.
-
-All log-event hooks except SessionEnd run with `"async": true` — they only record, never decide, so they no longer add latency to tool calls. To keep the database small, `log-event.py` truncates each `tool_response` to 4000 characters, and the schema DDL only runs when `PRAGMA user_version` is below 2 (so established databases skip it on every event).
-
-| Hook event | Matcher | Purpose |
-|------------|---------|---------|
-| `PreToolUse` | `Agent\|Task` | Captures the subagent dispatch — records tool input (prompt, model, description) before the subagent runs |
-| `PostToolUse` | *(matcherless — all tools)* | Records tool results and token usage after every tool call in the session |
-| `SubagentStop` | — | Records the final output and timing when a subagent finishes |
-| `SessionEnd` | — | Marks the session closed (sets `sessions.ended_at`, inserting the row if missing); exporters run only via `analyze.sh export` |
-
-### Configuration
-
-The four entries in `hooks/hooks.json` look like:
-
-```json
-{
-  "PreToolUse": [
-    {
-      "matcher": "Agent|Task",
-      "hooks": [
-        {
-          "type": "command",
-          "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/log-event.sh\" preToolUse",
-          "async": true
-        }
-      ]
-    }
-  ],
-  "PostToolUse": [
-    {
-      "matcher": "",
-      "hooks": [
-        {
-          "type": "command",
-          "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/log-event.sh\" postToolUse",
-          "async": true
-        }
-      ]
-    }
-  ],
-  "SubagentStop": [
-    {
-      "hooks": [
-        {
-          "type": "command",
-          "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/log-event.sh\" subagentStop",
-          "async": true
-        }
-      ]
-    }
-  ],
-  "SessionEnd": [
-    {
-      "hooks": [
-        {
-          "type": "command",
-          "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/log-event.sh\" sessionEnd",
-          "timeout": 5
-        }
-      ]
-    }
-  ]
-}
-```
-
-To disable live collection, remove these four entries from `hooks/hooks.json` (JSON has no comments; for an installed plugin this takes effect after reinstall) (removing `events.db` does not disable collection; the next hook recreates it). The offline parser (`bash scripts/analyze.sh load`) continues to work from stored JSONL transcripts.
-
-See [Using Analyze](../guides/using-analyze.md) for the full observability workflow.
-
----
-
-## Creating Custom Hooks
-
-### Command Hook Template
+1. Put the script in `hooks/scripts/`, register it in `hooks/hooks.json`, and quote the path: `bash "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/my-hook.sh"`.
+2. Add a `test-*.sh` suite next to it. `scripts/validate-plugin.sh` finds it by name.
+3. Try it by hand:
 
 ```bash
-#!/bin/bash
-# hooks/scripts/my-hook.sh
-
-set -euo pipefail
-
-# Hook input arrives as JSON on stdin
-file_path=$(jq -r '.tool_input.file_path // ""')
-
-# Your logic here
-if [[ some_condition ]]; then
-  exit 0  # Allow operation silently (no output)
-else
-  # PreToolUse: deny only this tool call.
-  # Do NOT use {"continue": false} — that halts the whole session.
-  jq -cn --arg r "Error: reason" \
-    '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
-  exit 0
-fi
+echo '{"tool_input": {"file_path": "/etc/hosts"}}' | bash hooks/scripts/validate-changes.sh
 ```
 
-### Adding Hooks
+## Removed hooks
 
-1. Create script in `hooks/scripts/`
-2. Add hook definition to `hooks/hooks.json`
-3. Test with a sample operation
-
-```json
-{
-  "matcher": "YourTool",
-  "hooks": [
-    {
-      "type": "command",
-      "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/my-hook.sh\"",
-      "timeout": 10
-    }
-  ]
-}
-```
-
-## Multiple Matching Hooks
-
-Matching hooks run in parallel, so don't rely on array order. Exit 0 = success (stdout JSON is parsed); exit 2 = blocking error (stderr goes back to Claude); other non-zero codes are non-blocking errors. Agent Flow scripts always exit 0 and decide through JSON (see View Hook Output below).
-
-## Debugging Hooks
-
-### Check Hook Registration
-
-Verify hooks are loaded by examining the configuration:
-
-```bash
-cat hooks/hooks.json | jq '.hooks'
-```
-
-### Test Hook Scripts
-
-Run scripts directly with test inputs:
-
-```bash
-echo '{"tool_input": {"file_path": "/etc/passwd"}}' \
-  | bash hooks/scripts/validate-changes.sh
-```
-
-### View Hook Output
-
-Hook output appears in the Claude Code response. For command hooks:
-- stdout: empty on success; on failure, a JSON decision (`hookSpecificOutput.permissionDecision: "deny"` for PreToolUse, `"decision": "block"` for Stop)
-- Exit code: Always 0 (the JSON output controls allow/deny behavior)
-
-## Related Documentation
-
-- [Verification Gates](../concepts/evidence-based-verification.md) - Verification philosophy
-- [State Files](state-files.md) - State tracking format
-- [Commands Reference](commands.md) - Command specifications
+The logging hooks (PreToolUse for agents, PostToolUse, SubagentStop, SessionEnd) and the project-detection hook at SessionStart were removed after 1.14. Their database can still be on your disk and may contain secrets: see [Using Analyze](../guides/using-analyze.md#old-databases-may-contain-secrets).

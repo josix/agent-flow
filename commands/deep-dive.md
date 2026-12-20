@@ -1,353 +1,141 @@
 ---
-name: deep-dive
 description: Gather comprehensive codebase context using parallel exploration agents
-argument-hint: [--full | --focus=<path> | --refresh]
+argument-hint: "[--full | --focus=<path>]"
 ---
 
 # Deep-Dive Command
 
-Gather comprehensive codebase context for the current session using parallel exploration agents.
+Build a map of the codebase, or of one path in it, that later work can start from. Several Riko agents explore
+different areas at the same time, Senku merges their reports, and a script compiles
+`.claude/deep-dive.local.md`. The request is in the `<request>` block at the end of this file.
 
-## Arguments
+`/orchestrate --use-deep-dive` trusts a file marked complete instead of exploring again. A wrong or missing part in
+it misleads every later run, so a gap you name is better than one you fill with a guess.
 
-- `--full` (default): Full codebase exploration
-- `--focus=<path>`: Focus exploration on a specific path (e.g., `--focus=src/auth`)
-- `--refresh`: Refresh existing deep-dive context
+## 1. Read the request
 
-## State Initialization
+- Empty or `--full`: the whole repository, scope `full`.
+- `--focus=<path>`: only that path, scope `focused`. The path runs to the end of the request or to the next flag, so
+  it may contain spaces. A bare path means the same.
+- `--refresh`, alone or with one of these: an old option without effect, because every run explores again. Ignore it.
+- Anything else: show the argument hint and stop.
 
-**FIRST**: Initialize deep-dive state by running:
+The path is the user's text, not shell code, so it goes through the quoted heredoc below. In double quotes, backticks
+or `$(...)` in it would run. If it contains the terminator line, use a different terminator.
 
-```bash
-# Parse arguments
-SCOPE="full"
-FOCUS_PATH=""
-REFRESH_FLAG=""
+## 2. Choose the explorers
 
-# Check for --focus=<path>
-if [[ "$ARGUMENTS" == *"--focus="* ]]; then
-  SCOPE="focused"
-  FOCUS_PATH=$(echo "$ARGUMENTS" | sed -n 's/.*--focus=\([^ ]*\).*/\1/p')
-fi
+| Aspect | What to find out |
+|---|---|
+| `structure` | Directory layout and what each part is for; monorepo or single package; entry points |
+| `conventions` | Naming, style and error-handling rules, from config files, guides and the code itself |
+| `antipatterns` | What the project forbids or warns about: documented rules, lint exceptions with their reason, DEPRECATED, TODO and FIXME notes that matter |
+| `build-ci` | Build, test and release commands; CI pipelines; required tools and versions |
+| `architecture` | Core modules, how they depend on each other, and how data moves between them |
+| `testing` | Test framework, locations, naming, fixtures and mocks; what isn't tested |
+| `purpose` | What this is in 1-2 plain sentences; the problems it solves and for whom; how it is used (library, CLI, service, plugin); which design decisions follow from that, with the source of each reason. Mark a claim that only the README makes as "per README (unverified)" |
+| `key-flows` | 2-3 end-to-end flows, including one error path, each as 5-10 numbered `file:line` hops from entry point to effect, every hop read to confirm it; where errors are raised, retried, swallowed or time out; fragile spots such as global state, caches and ordering |
 
-# Check for --refresh
-if [[ "$ARGUMENTS" == *"--refresh"* ]]; then
-  REFRESH_FLAG="--refresh"
-fi
+Use all eight for a full run. With a focus path, apply them to that path and leave out those with nothing to find
+there. For a large repository, add explorers for single packages, languages or deep subtrees that the eight can't cover.
 
-# Initialize deep-dive state
-bash ${CLAUDE_PLUGIN_ROOT}/scripts/init-deep-dive.sh \
-  --scope "$SCOPE" \
-  ${FOCUS_PATH:+--focus-path "$FOCUS_PATH"} \
-  --agent-count 8 \
-  $REFRESH_FLAG
-```
+Use at most 12 explorers in total, however large the repository is. More run into the limit on concurrent agents, and
+the synthesis has to read every report. If 12 can't cover everything, take the most important parts and list the rest
+as not covered.
 
-This creates `.claude/deep-dive.local.md` to track exploration progress.
-
-## Your Role
-
-You are coordinating a parallel exploration workflow. Fire multiple Riko agents simultaneously to gather codebase context, then synthesize findings with Senku.
-
-**CRITICAL BEHAVIORAL CONSTRAINTS:**
-- Fire ALL exploration agents at once (parallel, not sequential)
-- Do NOT wait for one agent before starting the next
-- Each agent explores a DIFFERENT aspect of the codebase
-- State is written twice: by the init script above, and by `compile-deep-dive.sh` at the end (which sets `phase` and every phase status). There is no per-phase update step in between
-
-## Workflow Phases
-
-### Phase 1: Parallel Exploration (Fire Immediately)
-
-**Fire ALL agents at once using the Agent tool.** Do not wait between spawns.
-
-Each Riko agent explores a different aspect:
-
-```
-// Fire all these agents SIMULTANEOUSLY (8 concurrent)
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-PROJECT STRUCTURE: Explore directory layout and file organization.
-- List top-level directories and their purposes
-- Identify monorepo vs single package
-- Find entry points (main files, index files)
-- Report: directory structure overview
-Graph hint: run mcp__plugin_agent-flow_graphify__graph_stats then god_nodes(top_n=10) first; fall back to Grep only for literal text.
-")
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-CONVENTIONS: Find coding standards and patterns.
-- Check config files (.eslintrc, .prettierrc, tsconfig.json, pyproject.toml)
-- Look for .editorconfig, style guides
-- Find naming conventions from existing code
-- Report: coding conventions list
-Graph hint: grep is correct here — conventions are literal-text patterns.
-")
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-ANTI-PATTERNS: Find forbidden patterns and warnings.
-- Search for 'DO NOT', 'NEVER', 'ALWAYS', 'DEPRECATED', 'TODO', 'FIXME'
-- Check for documented anti-patterns in README, CONTRIBUTING
-- Look for lint rule comments indicating forbidden patterns
-- Report: anti-patterns list with sources
-Graph hint: grep is correct here — anti-patterns are literal-text patterns.
-")
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-BUILD AND CI: Understand build system and automation.
-- Find package.json scripts, Makefile, build configs
-- Check .github/workflows, CI configurations
-- Identify test framework and test locations
-- Report: build commands and CI pipeline
-Graph hint: grep/read is correct here — build config is literal-file inspection.
-")
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-ARCHITECTURE: Map key components and dependencies.
-- Identify core modules and their relationships
-- Find dependency injection, service patterns
-- Map data flow between components
-- Report: architecture overview with component map
-Graph hint: prefer mcp__plugin_agent-flow_graphify__god_nodes and get_neighbors over Grep for cross-module relationships.
-")
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-TESTING: Understand test structure and patterns.
-- Find test directories and naming conventions
-- Identify test framework (jest, pytest, etc.)
-- Look for test utilities, fixtures, mocks
-- Report: testing patterns and locations
-Graph hint: use mcp__plugin_agent-flow_graphify__get_community on a test-file node to surface sibling tests; Grep for specific assertions only.
-")
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-PURPOSE & USE CASES: What this project (or focus path) is and why it exists.
-- State what it is in 1-2 plain sentences
-- Which problems it solves and for whom
-- Main use cases and adoption modes (library / CLI / service / plugin), and how a user invokes each
-- Which design decisions address those problems, and why. Cite rationale from docs, comments, ADRs, or commit messages
-- Mark any claim whose only source is the README or marketing copy as 'per README (unverified)'
-- Sources: README, docs/, examples/, CLI --help/usage text, package metadata, design docs
-Graph hint: grep/read is correct here, since this is prose, not structure.
-")
-
-Agent(subagent_type="agent-flow:Riko", prompt="
-KEY FLOWS: Trace 2-3 representative end-to-end flows.
-- Trace the primary user action, plus one error or edge path
-- Write each flow as a numbered list of file:line — what happens hops (5-10 hops), from entry point to side effect or output
-- Read every hop to confirm it before reporting it
-- Note where errors are raised, retried, swallowed, or time out, and any fragile spots (global state, caches, ordering assumptions)
-Graph hint: use shortest_path / get_neighbors to find hops, then Read to confirm each one.
-")
-```
-
-Under `--focus=<path>`, both PURPOSE & USE CASES and KEY FLOWS apply to the focus path, not the whole repo (see Example Session).
-
-**Graph-accelerated probes**: If `graphify-out/graph.json` exists, Riko fan-out agents
-should query it before grepping raw files.
-
-```
-Knowledge graph available at graphify-out/graph.json. See the
-graphify-usage skill for query patterns and tool selection.
-```
-
-Use graph results to narrow file lists before running Grep/Glob, reducing redundant reads.
-
-**Personal KB-aware probes**: If `AGENT_FLOW_PERSONAL_KB_PATH` is set and points to a directory containing `graphify-out/graph.json`, Riko fan-out agents may also query the personal KB via `mcp__personal-kb__*` tools. See the personal-kb-usage skill.
-
-```
-Personal knowledge base available via mcp__personal-kb__* tools. See the
-personal-kb-usage skill for cross-project recall query patterns.
-```
-
-Use personal KB results to surface prior decisions and patterns before grepping for conventions.
-
-**Report delivery (every explorer):** End each Riko prompt with: "Your final message MUST be your report. If it exceeds ~3000 characters, write the full report to `.claude/agent-reports/riko-<aspect>.md` and return only a ≤1500-char summary and that path." Read any cited file before synthesis.
-
-**Idle explorers:** Wait for each explorer's completion notification (do not poll). If a notification shows an explorer went idle without a report, re-dispatch that single aspect ONCE with a narrower prompt, then proceed with what you have. Stop any remaining idle agents before Phase 2 synthesis.
-
-**Dynamic Agent Scaling**: Based on project size, spawn additional agents:
-
-| Factor | Threshold | Additional Agents |
-|--------|-----------|-------------------|
-| Total files | >100 | +1 per 100 files |
-| Directory depth | >= 4 | +2 for deep exploration |
-| Monorepo | detected | +1 per package/workspace |
-| Multiple languages | >1 | +1 per language |
-
-Example additional agents for large projects:
-```
-Agent(subagent_type="agent-flow:Riko", prompt="Large file analysis: Find files >500 lines, report complexity hotspots")
-Agent(subagent_type="agent-flow:Riko", prompt="Cross-cutting concerns: Find shared utilities across directories")
-Agent(subagent_type="agent-flow:Riko", prompt="Deep modules: Explore nested directories at depth 4+")
-```
-
-### Phase 2: Synthesis
-
-After collecting all agent results, **delegate to Senku** for synthesis:
-
-```
-Agent(subagent_type="agent-flow:Senku", prompt="
-ARCHITECTURE SYNTHESIS: Merge parallel agent findings into coherent context.
-
-Agent findings to synthesize:
-[Insert collected findings from Phase 1]
-
-Create unified output covering:
-1. Repository Overview (tech stack, entry points, key patterns)
-2. Architecture Map (components, locations, purposes as table)
-3. Conventions (naming, testing, error handling)
-4. Anti-Patterns (DO NOT list)
-5. Key Files Quick Reference (task -> location mapping)
-6. Agent Notes (anything relevant for downstream agents)
-7. Purpose & Use Cases (what it is, problems solved, use cases/adoption, how the design resolves the problems)
-8. Key Flows (numbered file:line hops per flow)
-9. Gotchas & Failure Modes (from KEY FLOWS failure notes, ANTI-PATTERNS TODO/FIXME, and hotspots)
-
-Output format should match deep-dive.local.md structure.
-
-If your report exceeds ~3000 characters, write the full report to `.claude/agent-reports/senku-synthesis.md` and return only a ≤1500-char summary and that path.
-")
-```
-
-### Phase 3: Compile Output
-
-After Senku completes synthesis, compile the final output:
+## 3. Initialize
 
 ```bash
-bash ${CLAUDE_PLUGIN_ROOT}/scripts/compile-deep-dive.sh \
-  --tech-stack "<from synthesis>" \
-  --entry-points "<from synthesis>" \
-  --key-patterns "<from synthesis>" \
-  --overview "<from synthesis>" \
-  --architecture "<from synthesis>" \
-  --conventions "<from synthesis>" \
-  --antipatterns "<from synthesis>" \
-  --quick-reference "<from synthesis>" \
-  --agent-notes "<from synthesis>" \
-  --purpose "<from synthesis>" \
-  --key-flows "<from synthesis>" \
-  --gotchas "<from synthesis>" \
+IFS= read -r FOCUS <<'DEEP_DIVE_TEXT_END_8a41'
+<focus path>
+DEEP_DIVE_TEXT_END_8a41
+[ -e "$FOCUS" ] || { echo "No such path: $FOCUS" >&2; exit 1; }
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/init-deep-dive.sh" --scope focused --focus-path "$FOCUS"
+RUN_DIR="$(pwd -P)/.claude/agent-reports/deep-dive-$(date +%Y%m%dT%H%M%S)" && mkdir -p "$RUN_DIR" && echo "Run directory: $RUN_DIR"
+```
+
+For a full run, leave out the first four lines and use `--scope full` without `--focus-path`. An existing context
+file is archived first. If init fails, show the error and stop.
+
+Use the printed run directory wherever `<run-dir>` appears below. Each run has its own, so an old report can't be
+taken for a new one.
+
+## 4. Explore (Riko, in parallel)
+
+Dispatch all explorers in one turn, because they don't depend on each other. Use
+`Agent(subagent_type="agent-flow:Riko", prompt=...)` with this prompt:
+
+```
+DEEP-DIVE, aspect: <aspect>
+Scope: <the whole repository | only <path>, plus what it directly depends on>
+Find out: <the text from the table>
+
+Other explorers cover: <the other aspects>. Stay on yours.
+Cite file:line for every claim, and say what you looked for and didn't find.
+Write the full report to <run-dir>/riko-<aspect>.md. Reply with that path and at most 10 lines: the main
+findings and what you couldn't cover.
+```
+
+Wait for the completion notifications. If an explorer ends without a report, dispatch that aspect once more with a
+narrower prompt. If that fails too, go on and name the aspect as not covered.
+
+## 5. Merge (Senku)
+
+Dispatch Senku with `Agent(subagent_type="agent-flow:Senku", prompt=...)`:
+
+```
+DEEP-DIVE SYNTHESIS. Read every report in <run-dir>/riko-*.md and merge them.
+Scope: <scope>. Not covered: <aspects or parts without a report, or "nothing">
+
+Write each section below to its own file in <run-dir>, as markdown without the section's own heading. State each fact
+once, keep its file:line evidence, and where reports disagree, check the code or record the conflict. If nobody covered
+a section, write what is missing instead of guessing.
+
+- tech-stack.md, entry-points.md, key-patterns.md: one line each
+- overview.md: the repository in a short paragraph
+- purpose.md: what it is, the problems it solves, how it is used, and how the design serves that
+- architecture.md: table Component | Location | Purpose, then the main dependencies
+- key-flows.md: the flows as numbered file:line hops
+- conventions.md: naming, testing, error handling
+- antipatterns.md: what not to do, with the source of each rule
+- gotchas.md: fragile spots, gaps in error handling, known failure modes
+- quick-reference.md: table Task | Look Here
+- agent-notes.md: what a later agent should know, and everything that wasn't covered
+
+Reply with the list of files, a 3-line summary of purpose.md, and the open gaps.
+```
+
+## 6. Compile
+
+```bash
+cd '<directory where you ran init>' && D='<run-dir>' && bash "${CLAUDE_PLUGIN_ROOT}/scripts/compile-deep-dive.sh" \
+  --tech-stack-file "$D/tech-stack.md" \
+  --entry-points-file "$D/entry-points.md" \
+  --key-patterns-file "$D/key-patterns.md" \
+  --overview-file "$D/overview.md" \
+  --purpose-file "$D/purpose.md" \
+  --architecture-file "$D/architecture.md" \
+  --key-flows-file "$D/key-flows.md" \
+  --conventions-file "$D/conventions.md" \
+  --antipatterns-file "$D/antipatterns.md" \
+  --gotchas-file "$D/gotchas.md" \
+  --quick-reference-file "$D/quick-reference.md" \
+  --agent-notes-file "$D/agent-notes.md" \
   --mark-complete
 ```
 
-## Output Structure
+Write an apostrophe in a path as `'\''`. If the script can't read a file or refuses `--mark-complete`, it names what
+is missing and writes nothing. Ask the same Senku for it with SendMessage and run the script again. If it still fails,
+report the deep-dive as incomplete, and don't put in filler text to get it marked complete.
 
-The final `.claude/deep-dive.local.md` will contain:
+## 7. Report
 
-```markdown
----
-generated: {timestamp}
-scope: full | focused
-focus_path: null | "<path>"
-expires_hint: "refresh when codebase significantly changes"
----
+Tell the user in a few lines: what the project is for, what wasn't covered, and where the context is
+(`.claude/deep-dive.local.md`, ignored by git). Then the next steps:
 
-# Deep-Dive Context
+- `/agent-flow:explain <topic>`: a readable explainer of one topic
+- `/agent-flow:orchestrate --use-deep-dive <task>`: start a task from this context
 
-## Repository Overview
-- Tech stack: ...
-- Entry points: ...
-- Key patterns: ...
-
-## Purpose & Use Cases
-(optional; present when synthesized) What it is, problems solved, use cases/adoption modes, and the design rationale.
-
-## Architecture Map
-| Component | Location | Purpose |
-|-----------|----------|---------|
-
-## Key Flows
-(optional; present when synthesized) Numbered file:line hops per traced flow, with failure notes.
-
-## Conventions
-- Naming: ...
-- Testing: ...
-- Error handling: ...
-
-## Anti-Patterns (DO NOT)
-- ...
-
-## Gotchas & Failure Modes
-(optional; present when synthesized) Fragile spots, error handling gaps, and known failure modes.
-
-## Key Files Quick Reference
-| Task | Look Here |
-|------|-----------|
-
-## Agent Notes
-Findings relevant for downstream agents...
-```
-
-### Phase 4: Report
-
-After compiling, show the user a short summary (≤5 lines): the Purpose & Use Cases summary, then next steps:
-- `/explain <topic>` — for a readable, plain-language explainer of a module
-- `/orchestrate --use-deep-dive <task>` — to reuse this context for a task
-
-## Integration with /orchestrate
-
-After deep-dive completes, use with orchestrate:
-
-```
-/orchestrate --use-deep-dive Add user authentication
-```
-
-This injects the deep-dive context into Phase 1 (Exploration), allowing Riko to skip redundant exploration.
-
-## Critical Rules
-
-1. **PARALLEL EXECUTION** - Fire all exploration agents at once
-2. **NO SEQUENTIAL WAITING** - Don't wait for one agent before starting the next
-3. **DIFFERENT ASPECTS** - Each agent explores a different area
-4. **SCALE DYNAMICALLY** - Add more agents for larger codebases
-5. **SYNTHESIZE ONCE** - Senku merges all findings at the end
-6. **FINISH WITH COMPILE** - run `compile-deep-dive.sh --mark-complete` so the state file ends at `phase: complete`
-7. **EPHEMERAL OUTPUT** - deep-dive.local.md is session-scoped
-
-## State Monitoring
-
-Check current deep-dive state:
-```bash
-head -30 .claude/deep-dive.local.md
-```
-
-Check phase:
-```bash
-grep '^phase:' .claude/deep-dive.local.md
-```
-
-## Example Session
-
-```
-User: /deep-dive --focus=src/api
-
-[Initialize state]
-bash ${CLAUDE_PLUGIN_ROOT}/scripts/init-deep-dive.sh --scope focused --focus-path src/api
-
-[Fire parallel agents - ALL AT ONCE]
-Agent(subagent_type="agent-flow:Riko", prompt="PROJECT STRUCTURE for src/api: ...")
-Agent(subagent_type="agent-flow:Riko", prompt="CONVENTIONS in src/api: ...")
-Agent(subagent_type="agent-flow:Riko", prompt="ANTI-PATTERNS in src/api: ...")
-Agent(subagent_type="agent-flow:Riko", prompt="API ENDPOINTS: Find all route definitions...")
-Agent(subagent_type="agent-flow:Riko", prompt="DATA MODELS: Find schemas and types...")
-Agent(subagent_type="agent-flow:Riko", prompt="PURPOSE & USE CASES for src/api: ...")
-Agent(subagent_type="agent-flow:Riko", prompt="KEY FLOWS in src/api: ...")
-
-[Collect results, then synthesize]
-Agent(subagent_type="agent-flow:Senku", prompt="ARCHITECTURE SYNTHESIS: ...")
-
-[Compile output]
-bash ${CLAUDE_PLUGIN_ROOT}/scripts/compile-deep-dive.sh --tech-stack "..." --purpose "..." --key-flows "..." --mark-complete
-
-[Report]
-Deep-dive complete. Context saved to .claude/deep-dive.local.md
-src/api is the REST layer that... (Purpose & Use Cases summary)
-Use: /explain <topic> or /orchestrate --use-deep-dive <task>
-```
-
-## Task
-
-Begin deep-dive exploration for: $ARGUMENTS
-
-Start by initializing state and firing parallel Riko agents.
+<request>
+$ARGUMENTS
+</request>

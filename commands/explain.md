@@ -1,242 +1,189 @@
 ---
-name: explain
 description: Generate an interactive one-module explainer for a topic — Riko gathers code scope, Senku plans a 3-5 screen teaching arc, Speedwagon authors the HTML, assembler produces explain-out/index.html
-argument-hint: <topic> [--revise <slug>]
+argument-hint: <topic> | --revise <slug>
 ---
 
 # Explain Command
 
-Generate an interactive HTML explainer for a codebase topic. Riko gathers the relevant code scope, Senku designs a 3–5 screen teaching arc, Speedwagon authors the module brief and HTML fragment, and the assembler concatenates everything into `explain-out/index.html` — a file you can open directly in a browser.
+Build an interactive HTML explainer for one topic in this codebase. The result is
+`explain-out/index.html`, which the user opens in a browser. The request is in the `<request>` block
+at the end of this file.
 
-Uses `.claude/deep-dive.local.md` when present (richer context); without it, Riko orients from the README and entry points. The graphify knowledge graph (`graphify-out/graph.json`) is used if present; absent it degrades gracefully.
+## 1. Read the request
 
-## Argument Parsing
-
-`$ARGUMENTS` is the raw argument string passed to this command.
-
-- If `$ARGUMENTS` is **empty** → print usage error and stop:
+- **Empty** → print this and stop:
   ```
   Usage: /agent-flow:explain <topic>
+         /agent-flow:explain --revise <slug>
   Example: /agent-flow:explain how does orchestration work
-  Tip: run /deep-dive first for richer context.
   ```
-- If `$ARGUMENTS` starts with `--revise` → **revise mode**: the slug is the word right after `--revise` (e.g. `--revise orchestration-pipeline` → `orchestration-pipeline`), used as-is — don't run the derivation below on it. Skip to Revise Mode.
-- Otherwise → **normal mode**: `$ARGUMENTS` is the full topic string.
+- **Starts with `--revise`** → go to Revise Mode. The slug is the next word. Only a leading `--revise`
+  counts; later in the text it is part of the topic.
+- **Anything else** → the whole text is the topic.
 
-**Slug derivation** (normal mode; compute once, use throughout all phases):
-```bash
-slug=$(echo "$ARGUMENTS" | tr '[:upper:]' '[:lower:]' | tr ' ' '-' | LC_ALL=C tr -cd 'a-z0-9-' | sed 's/--*/-/g; s/^-//; s/-$//' | cut -c1-40)
-if ! echo "$slug" | grep -q '[a-z0-9]'; then
-  # Topic has no ASCII a-z0-9 chars (e.g. CJK topics) — fall back to a deterministic hash slug.
-  slug="topic-$(printf '%s' "$ARGUMENTS" | cksum | cut -d' ' -f1)"
-fi
-```
+The request is the user's text, not shell code. Pass it to a script only through a quoted heredoc, as
+below, never inside quotes on a command line: an apostrophe would break the command, and backticks or
+`$(...)` would run. Check first that the text doesn't contain the line `EXPLAIN_TOPIC_END_9f3c`; if
+it does, use a different terminator.
 
-**Reader language**: `READER_LANG` is the BCP-47 tag of the language the topic ($ARGUMENTS) is written in (for example `en` or `zh-TW`), defaulting to `en`. Decide it once here and pass it to Phases 2–3.
-
-## Precondition Checks
-
-Run these checks before dispatching any agents:
+Get the slug, and use the printed value wherever `<slug>` appears below:
 
 ```bash
-if [[ ! -f ".claude/deep-dive.local.md" ]]; then
-  echo "Note: .claude/deep-dive.local.md not found. Continuing without it. For richer context run /deep-dive first."
-fi
-
-if [[ ! -f "graphify-out/graph.json" ]]; then
-  echo "Note: graphify-out/graph.json not found. Continuing in degraded mode (no graph context)."
-fi
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/explain-slug.sh" <<'EXPLAIN_TOPIC_END_9f3c' &&
+<topic>
+EXPLAIN_TOPIC_END_9f3c
+  mkdir -p .claude/agent-reports && D=$(mktemp -d "$(pwd -P)/.claude/agent-reports/explain-XXXXXX") && echo "Run directory: $D"
 ```
 
-## Dispatch Notes
+The run directory is new for each run, so an old curriculum can't be taken for this one.
 
-- Dispatch each phase with `Agent(subagent_type="agent-flow:<Riko|Senku|Speedwagon>", prompt=...)`.
-- End every dispatch prompt below with: "If your report exceeds ~3000 characters, write the full report to `.claude/agent-reports/<agent>-<phase>.md` and return only a ≤1500-char summary, your verdict, and that path." When a reply cites such a path, Read the file and use its contents as `$PHASE1_OUTPUT` / `$PHASE2_OUTPUT`.
-- Pass absolute plugin paths (`${CLAUDE_PLUGIN_ROOT}/…`) in every prompt. Never copy or symlink `templates/` or `scripts/` into the project.
+`READER_LANG` is the BCP-47 tag of the language the topic is written in (`en`, `zh-TW`, ...). Decide
+it once.
 
-## Phase 1 — Scope (Riko)
+If `.claude/deep-dive.local.md` doesn't exist, tell the user that `/agent-flow:deep-dive` gives richer
+context, and continue without it.
 
-Dispatch Riko with this prompt template, substituting `$ARGUMENTS` for `TOPIC`:
+## 2. Scope (Riko)
+
+Dispatch each phase with `Agent(subagent_type="agent-flow:<Riko|Senku|Speedwagon>", prompt=...)`.
+Substitute the `<...>` values yourself; agents see only the prompt.
 
 ```
-TOPIC: $ARGUMENTS
+TOPIC: <topic>
 
-You are gathering code scope for a topic explainer. Your output will be consumed by
-Senku (curriculum design) and Speedwagon (HTML authoring) — keep it structured.
+Gather the code scope for a topic explainer. Senku (curriculum) and Speedwagon (HTML) use your reply,
+so keep this structure and stay under about 3000 characters.
 
-Steps:
-1. If .claude/deep-dive.local.md exists, read it, especially Purpose & Use Cases and
-   Key Flows. Otherwise read the README and at most 5 entry-point files relevant to the topic.
-2. If graphify-out/graph.json exists, query for nodes related to the topic.
-3. Identify 3–8 file:line refs directly relevant to the topic (concrete functions,
-   types, or config values — not just filenames).
-4. Identify 2–4 graph node names (or write "graph: unavailable" if graph absent).
-5. Extract 3–6 key terminology terms specific to this topic.
+1. If .claude/deep-dive.local.md exists, read it, especially Purpose & Use Cases and Key Flows.
+   Otherwise read the README and at most 5 entry-point files relevant to the topic.
+2. Pick 3-8 file:line references that matter for the topic (functions, types, config values), and
+   read each one to confirm the lines.
+3. Pick 3-6 terms a newcomer needs.
 
-Return structured markdown in exactly this format:
-
-## Scope Bundle: $ARGUMENTS
+## Scope Bundle: <topic>
 
 ### Why It Matters
-<1-2 sentences on what problem this code solves for its user>
+<1-2 sentences on the problem this code solves for its user>
 
 ### File References
-- <file>:<start>-<end>  — <one-line description>
-...
-
-### Graph Nodes
-- <node-name>
-...  (or: graph: unavailable)
+- <file>:<start>-<end> — <one-line description>
 
 ### Key Terminology
 - <term>: <definition>
-...
 ```
 
-## Phase 2 — Curriculum (Senku)
-
-Pass Phase 1's scope bundle output to Senku with this prompt template:
+## 3. Curriculum (Senku)
 
 ```
-You are designing a teaching curriculum for a single-module interactive explainer.
+Design the curriculum for a one-module interactive explainer. Write it to
+<run directory>/curriculum.md and reply with that path and a 3-line summary.
 
-TOPIC: $ARGUMENTS
-SLUG: $SLUG
-READER_LANG: $READER_LANG
+TOPIC: <topic>
+READER_LANG: <READER_LANG>
 
 SCOPE BUNDLE (from Riko):
-$PHASE1_OUTPUT
+<Riko's reply>
 
-Design a 3–5 screen teaching arc for this topic. Choose ONE code snippet from the
-scope bundle for the code↔English translator primitive.
+Plan 3-5 screens, one idea each. Write for a smart newcomer to this codebase, in READER_LANG; keep
+code, identifiers, file paths, and CLI flags as they are. Define each technical term on first use, at
+most 3 sentences per paragraph. Screen 1 opens with a concrete action the user would recognize. Each
+screen says why the reader should care before it says how.
 
-Plain-language rules: write for a smart newcomer with no background in this codebase.
-Write in READER_LANG, but keep code, identifiers, file paths, and CLI flags verbatim.
-Define every technical term on first use. No unexplained acronyms. At most 3 sentences
-per paragraph. Screen 1 opens from a concrete, user-visible action. Each screen says
-why the reader should care before explaining how.
-
-Return structured markdown in exactly this format:
-
-## Curriculum: $ARGUMENTS
+## Curriculum: <topic>
 
 ### TL;DR
-<= 2 sentences: what this is and why it matters, in READER_LANG>
+<at most 2 sentences: what this is and why it matters>
 
 ### Metaphor
-<one sentence — a concrete, specific metaphor for this topic>
+<one concrete sentence that fits this topic>
 
 ### Screens
-- Screen 1 — <title>: <body text, 2-4 sentences> [VISUAL: diagram|translator|step-cards|callout|badge-list|icon-rows|quiz]
-- Screen 2 — <title>: <body text> [VISUAL: ...]
-- Screen 3 — <title>: <body text> [TRANSLATOR: <file:line ref from scope bundle>] [VISUAL: translator]
-- Screen 4 — <title>: <body text> [VISUAL: ...]
-- Screen 5 — <title>: <body text>  (omit if 3-4 screens sufficient) [VISUAL: ...]
+- Screen 1 — <title>: <2-4 sentences> [VISUAL: diagram|translator|step-cards|callout|badge-list|icon-rows|quiz]
+- ... (3-5 in total; exactly one uses the translator: [TRANSLATOR: <file:line from the scope bundle>])
 
 ### Translator Pick
-- Code ref: <file:line>
-- English explanation: <2-3 sentences explaining what the code does in plain English>
+- Code ref: <file:line, 5-15 lines>
+- Explanation: <2-3 sentences on what the code does>
+
+### Quiz
+- <a new situation the reader must reason about, 2-4 options, the correct one, and why>
 
 ### Glossary
-- <term>: <plain definition>  (3-6 entries, seeded from Riko's Key Terminology)
+- <term>: <plain definition>  (3-6 entries)
 ```
 
-## Phase 3 — Authoring (Speedwagon)
-
-Dispatch Speedwagon with this prompt template, passing the Phase 1 and Phase 2 outputs:
+## 4. Authoring (Speedwagon)
 
 ```
-You are authoring an interactive explainer module.
+Author an explainer module.
 
-TOPIC: $ARGUMENTS
-SLUG: $SLUG
-READER_LANG: $READER_LANG
+TOPIC: <topic>
+SLUG: <slug>
+READER_LANG: <READER_LANG>
+PLUGIN ROOT: ${CLAUDE_PLUGIN_ROOT}
+CURRICULUM: <run directory>/curriculum.md (read it first)
 
 SCOPE BUNDLE (from Riko):
-$PHASE1_OUTPUT
+<Riko's reply>
 
-CURRICULUM (from Senku):
-$PHASE2_OUTPUT
-
-Plain-language rules: write for a smart newcomer with no background in this codebase.
-Write in READER_LANG, but keep code, identifiers, file paths, and CLI flags verbatim.
-Define every technical term on first use. No unexplained acronyms. At most 3 sentences
-per paragraph. Each screen says why the reader should care before explaining how.
-
-PLUGIN ROOT: ${CLAUDE_PLUGIN_ROOT}
-(design skill references: ${CLAUDE_PLUGIN_ROOT}/skills/explainer-design-system/references/)
-
-Instructions:
-1. Read every file:line reference in the scope bundle using the Read tool.
-   Verify each ref exists before embedding it.
-2. Write the module brief to .claude/explain-briefs/$SLUG.md following the
-   brief shape shown in ${CLAUDE_PLUGIN_ROOT}/templates/explain/module-brief-example.md.
-3. Write the HTML fragment to .claude/explain-briefs/$SLUG.fragment.html
-   by filling in ${CLAUDE_PLUGIN_ROOT}/templates/explain/module-fragment.html.tmpl.
-   Replace ALL __PLACEHOLDER__ tokens with real content, including __MODULE_TLDR__,
-   __GLOSSARY_HEADING__, __GLOSSARY_ITEMS__, and the translator label placeholders
-   (__CODE_LABEL__, __EXPLANATION_LABEL__, __TOGGLE_SHOW_LABEL__, __TOGGLE_HIDE_LABEL__), all in READER_LANG.
-   Keep one screen section per screen in the curriculum (3-5) and delete the unused ones.
-   Set `lang: $READER_LANG` in the brief frontmatter. Wrap each glossary term's first
-   use in the prose with the `.term` tooltip primitive.
-4. Run bash ${CLAUDE_PLUGIN_ROOT}/scripts/compile-explain.sh to assemble explain-out/index.html.
-5. Report: brief path, fragment path, assembler exit code, output path.
+Write .claude/explain-briefs/<slug>.md and .claude/explain-briefs/<slug>.fragment.html. If they exist from an
+earlier run, read them first, since Write refuses to replace an unread file, and then write them anew. Then run
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/compile-explain.sh" --module <slug>
+and fix your fragment until it exits 0.
 ```
 
-## Phase 4 — Assembly
+## 5. Assemble and report
 
-After Speedwagon completes, confirm the assembler was invoked. If Speedwagon's output shows a non-zero exit code, run the assembler directly:
+Run the assembler yourself. Its exit code decides what you tell the user; an agent's "done" doesn't,
+and an older `index.html` may still be there after a failure.
 
 ```bash
-bash ${CLAUDE_PLUGIN_ROOT}/scripts/compile-explain.sh
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/compile-explain.sh" --module <slug>
 ```
 
-Then show the user:
-```
-explain-out/index.html is ready.
-Open in browser: file://<absolute-path>/explain-out/index.html
-```
+- **Exit 0** → tell the user the page is ready and give the `file://` link the script printed. Mention
+  any lint warnings left.
+- **Any other exit code** → the page was not updated. If the errors are in this module's fragment, send
+  them to the same Speedwagon with SendMessage and run the assembler again, at most twice. If it still
+  fails, or the errors are in another module or in `status.json`, show the user the errors and say the
+  page isn't ready. Don't use `--no-lint` to get past them.
 
 ## Revise Mode
 
-When `$ARGUMENTS` starts with `--revise <slug>`:
+1. Check the slug (terminator rule as above), and stop if this fails:
+   ```bash
+   bash "${CLAUDE_PLUGIN_ROOT}/scripts/explain-slug.sh" --check <<'EXPLAIN_TOPIC_END_9f3c'
+   <slug>
+   EXPLAIN_TOPIC_END_9f3c
+   ```
+2. If `.claude/explain-briefs/<slug>.md` doesn't exist, list the modules that do and stop.
+3. Read the module's `notes` in `explain-out/status.json`. If the file isn't valid JSON, stop and tell
+   the user, because it holds their notes. If there are no notes, ask the user what to change.
+4. Dispatch Speedwagon:
+   ```
+   Revise an existing explainer module.
 
-1. Check `.claude/explain-briefs/<slug>.md` exists — error if not.
-2. Check `explain-out/status.json` for notes on that slug.
-3. Dispatch Speedwagon with this prompt:
+   SLUG: <slug>
+   PLUGIN ROOT: ${CLAUDE_PLUGIN_ROOT}
+   NOTES: <the notes>
 
-```
-You are revising an existing explainer module.
+   Read .claude/explain-briefs/<slug>.md and .claude/explain-briefs/<slug>.fragment.html, apply the
+   notes, and keep the brief's `lang:`. Then run
+   bash "${CLAUDE_PLUGIN_ROOT}/scripts/compile-explain.sh" --revise <slug>
+   and fix your fragment until it exits 0.
+   ```
+5. Assemble and report as in section 5, with `--revise <slug>` in place of `--module <slug>`.
+6. Only after exit 0, if the notes came from `status.json`: read it again, and with Edit set this module's `notes` to
+   `""` if they are still the ones you passed on. Otherwise the next revision would apply them a second time. Leave
+   notes that changed meanwhile, and tell the user which notes were applied and cleared.
 
-SLUG: $SLUG
-PLUGIN ROOT: ${CLAUDE_PLUGIN_ROOT}
+## Rules
 
-Re-read the existing brief at .claude/explain-briefs/$SLUG.md.
-Read explain-out/status.json for revision notes on this slug.
-Apply the notes to improve the module. Rewrite the HTML fragment
-at .claude/explain-briefs/$SLUG.fragment.html with the improvements.
-Keep the brief's existing `lang:` value.
-Then run: bash ${CLAUDE_PLUGIN_ROOT}/scripts/compile-explain.sh --revise $SLUG
-Report: fragment path, assembler exit code, output path.
-```
+- One module per run. Earlier modules stay in the page.
+- Speedwagon writes the brief and the fragment; don't hand that to Loid or write them yourself.
+- `explain-out/` is gitignored. Don't commit it, and don't copy the plugin's `templates/` or
+  `scripts/` into the project.
 
-## Output Structure
-
-```
-explain-out/
-  index.html        rendered course (gitignored)
-  status.json       per-module feedback state (gitignored)
-
-.claude/explain-briefs/
-  <slug>.md             module brief
-  <slug>.fragment.html  filled-in HTML fragment
-```
-
-## Critical Rules
-
-1. **DEEP-DIVE OPTIONAL** — use `.claude/deep-dive.local.md` when present; never block on it
-2. **SPEEDWAGON AUTHORS** — Speedwagon owns brief + HTML authoring; do not hand this to Loid
-3. **PRIMITIVE VOCABULARY** — author fragments using only the primitives in `agents/Speedwagon.md` "Allowed Primitives" table; the lint guardrail (`lib/explain-lint.py`) fails the compile on forbidden classes and the forbidden inline handlers, and warns on undefined classes, other `onclick=` attributes, and CSS variables outside the `:root` block (warnings fail only with `--strict`). Multi-primitive composition is permitted; multi-module-per-invocation is deferred to v2 (see Rule 5).
-4. **GITIGNORED OUTPUT** — explain-out/ is gitignored; never commit generated artifacts
-5. **SINGLE MODULE** — this command produces one module per invocation; multi-module is deferred
-6. **PLAIN LANGUAGE, READER'S LANGUAGE** — write in `READER_LANG` (the topic's language) using plain-language rules; code, identifiers, file paths, and CLI flags stay verbatim
+<request>
+$ARGUMENTS
+</request>

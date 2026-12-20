@@ -5,6 +5,7 @@
   "author": {
     "name": "Wilson \"Josix\" Wang"
   },
+  "homepage": "https://josix.github.io/agent-flow/",
   "license": "MIT",
   "repository": "https://github.com/josix/agent-flow",
   "keywords": [
@@ -14,10 +15,6 @@
     "quality-gates"
   ],
   "mcpServers": {
-    "graphify": {
-      "type": "stdio",
-      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/start-graphify-mcp.sh"
-    },
     "agentsview": {
       "type": "stdio",
       "command": "${CLAUDE_PLUGIN_ROOT}/scripts/start-agentsview-mcp.sh"

@@ -95,6 +95,14 @@ markdown_extensions:
       custom_checkbox: true
   - pymdownx.tilde
 
+# The slide deck is retired: it describes features that no longer exist. Its files stay in the
+# repository, but the site doesn't publish them.
+exclude_docs: |
+  slides/
+
+validation:
+  anchors: warn
+
 # Navigation structure
 nav:
   - Home: index.md
@@ -111,11 +119,10 @@ nav:
       - Using Orchestrate: guides/using-orchestrate.md
       - Using Deep-Dive: guides/using-deep-dive.md
       - Using Explain: guides/using-explain.md
-      - Using Graphify: guides/using-graphify.md
-      - Using Personal KB: guides/using-personal-kb.md
-      - Using AgentsView: guides/using-agentsview.md
-      - Using Analyze: guides/using-analyze.md
       - Using Codex Co-Review: guides/using-codex-review.md
+      - Using AgentsView: guides/using-agentsview.md
+      - Using Code Retrieval: guides/using-retrieval.md
+      - Using Analyze (deprecated): guides/using-analyze.md
       - Adding Agents: guides/adding-agents.md
       - Adding Skills: guides/adding-skills.md
   - Architecture:
@@ -129,7 +136,6 @@ nav:
       - Skills: reference/skills.md
       - State Files: reference/state-files.md
       - Observability Schema: reference/observability-schema.md
-  - Slides: slides/index.md
 
 # Extra configuration
 extra:

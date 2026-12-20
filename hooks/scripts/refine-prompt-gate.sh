@@ -42,36 +42,37 @@ if [ -f "$STATE_FILE" ]; then
   fi
 fi
 
-# Short pronoun follow-up: never nudge these, even if they contain a task verb.
-if grep -qiE '^(please )?(fix|update|change|do) (it|that|them|this|these|those)\b' <<<"$prompt"; then
-  exit 0
-fi
-word_count=$(echo "$prompt" | wc -w | tr -d ' ')
-if [ "$word_count" -le 4 ] && (grep -qiE '\b(it|that|them|this|again)\b' <<<"$prompt"); then
+# From here on, nudge only a short request to change code that gives nothing to
+# search for. A missed nudge costs little, because Claude can still ask; a wrong
+# one adds an unrelated instruction to the user's prompt.
+
+# Detail is usually present in anything longer than a sentence.
+if [ "$(wc -l <<<"$prompt")" -gt 1 ] || [ "$(wc -w <<<"$prompt")" -gt 20 ]; then
   exit 0
 fi
 
-# Only consider prompts with a concrete task verb.
-if ! (grep -qiE '\b(fix|implement|add|refactor|debug|build|create|update|change|modify)\b' <<<"$prompt"); then
+# The request itself must be the change: "explain how to fix ..." is a question.
+# create, build, update and change are left out because they mostly ask for
+# something else ("create a pull request", "update me on ...", "build it").
+request='^(please |can you |could you |let'"'"'?s |help me |i want to |we need to )*(implement|add|fix|refactor|rewrite|redesign|improve|optimi[sz]e) '
+if ! grep -qiE "$request" <<<"$prompt"; then
   exit 0
 fi
 
-# Skip if a concrete target token is present: filename-with-extension, path, CamelCase/snake_case identifier, or quoted string.
-if grep -qE '[A-Za-z0-9_-]+\.[a-z]+' <<<"$prompt"; then
+# It points at the conversation, or at something a command will show.
+if grep -qiE '\b(it|this|that|these|those|them|again|above|me)\b' <<<"$prompt"; then
   exit 0
 fi
-if grep -qE '/' <<<"$prompt"; then
-  exit 0
-fi
-if grep -qE '[A-Za-z][a-z0-9]+[A-Z][A-Za-z0-9]*' <<<"$prompt"; then
-  exit 0
-fi
-if grep -qE '[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+' <<<"$prompt"; then
-  exit 0
-fi
-if grep -qE '"[^"]+"|'"'"'[^'"'"']+'"'"'' <<<"$prompt"; then
+if grep -qiE '\b(pull request|prs?|commits?|branch|issues?|tickets?|reviewers?|labels?|comments?|typos?|lint|format(ting)?|tests?|build|ci)\b' <<<"$prompt"; then
   exit 0
 fi
 
-echo '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"This looks like a new, unscoped orchestration request and no active orchestration is in progress. Apply the prompt-refinement skill: if scope is genuinely ambiguous, ask ONE clarifying question; otherwise state a reasonable assumption and proceed. Do NOT block short follow-ups."}}'
+# It names a target: file name, path, CamelCase or snake_case identifier, or
+# quoted text.
+if grep -qE '[A-Za-z0-9_-]+\.[a-z]+|/|[A-Za-z][a-z0-9]+[A-Z]|[A-Za-z0-9]_[A-Za-z0-9]|"[^"]+"|`[^`]+`|'"'[^']+'" <<<"$prompt"; then
+  exit 0
+fi
+
+jq -cn --arg text "This request names a change but no file, function or scope, and a wrong guess would carry through the plan and the code. If the conversation or the repository shows what is meant, say what you assume and go on. If the possible readings would lead to different work, ask the user one question first." \
+  '{hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $text}}'
 exit 0

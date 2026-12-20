@@ -1,134 +1,65 @@
 ---
-name: analyze
-description: Analyze Claude Code transcripts to surface subagent behavior and improvement opportunities
-argument-hint: [load (--all-sessions | --session <id>) | report [--session <id>] | sessions | sql <query>]
+description: "[DEPRECATED, use AgentsView] Load Claude Code transcripts into a local database and report on subagent behaviour"
+disable-model-invocation: true
+argument-hint: "[load (--all-sessions | --session <id>) | report [--session <id>] | sessions | sql <query> | retention (--days <n> | --all)]"
 ---
 
-# Analyze Command
+# Analyze Command (deprecated)
 
-Parse Claude Code session transcripts offline and surface subagent behavior metrics,
-tool usage patterns, token costs, and improvement opportunities — all stored in a local
-SQLite database with no network calls.
+A later release removes this command, because AgentsView covers the same ground: session search, tool usage, tokens
+and cost, for every project. Start by telling the user in one line that `/analyze` is deprecated and that AgentsView
+replaces it: with the `agentsview` CLI installed, ask about past sessions in plain words, or open its web view. Then
+run what they asked for. The request is in the `<request>` block at the end of this file.
 
-## Arguments
+The database holds only what `load` reads from transcripts on disk. Nothing is recorded while Claude Code runs, so
+load again to see newer sessions. The data stays in that file on this machine, with one exception: `export` sends it to
+the targets in `.claude/observability.json`, which can be a server. Run `export` only when the user asks for it, and say
+where the data goes.
 
-`$ARGUMENTS` follows the CLI's subcommand grammar (`analyze.py --help`). With no
-arguments, run the FIRST RUN flow below.
+## Run it
 
-- `load --all-sessions` | `load --session <id>`: Parse transcripts into the database. One of the two is required. `load` also takes `--transcripts-dir <path>` (override the auto-detected directory), `--redact` (mask AWS/OpenAI/GitHub credential patterns before storing), and `--stats` (print the per-session event delta after loading)
-- `report [--session <id>]`: Generate the markdown report
-- `sessions`: List loaded sessions with event counts
-- `sql "<query>"`: Run ad-hoc SQL against the events database
-- `label`, `export`, `retention`: see the sections below
-- `--db <path>`: Override the database path (default: `.claude/observability/events.db`). It is a top-level option, so it goes before the subcommand: `analyze.sh --db <path> report`
-
-## Workflow
-
-**FIRST RUN** — Load transcripts and generate a report:
+Without a request, load every session and show the report:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" load --all-sessions
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" load --all-sessions --redact
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" report
 ```
 
-**Or as a two-step invocation:**
+Otherwise run the subcommand that the request names:
+
+| Subcommand | What it does |
+|---|---|
+| `load --all-sessions` or `load --session <id>` | Read transcripts into the database. `--redact` masks known formats of keys and tokens, and values next to names such as `password`, in all the text it stores. Add it unless the user asks for raw text. It can't recognise every secret, so treat the database, reports and exports as sensitive. `--transcripts-dir <path>` and `--stats` are optional |
+| `report [--session <id>]` | Print the report and write `.claude/observability/report.md` |
+| `sessions` | List the loaded sessions |
+| `sql <query>` | Query the database, see below |
+| `retention --days <n>` or `retention --all` | Delete old events, or all of them. This can't be undone, so run it only when the user asks |
+| `label`, `export` | See `analyze.sh label --help` and `analyze.sh export --help` |
+
+`--db <path>` goes before the subcommand. The default is `.claude/observability/events.db`, which git ignores.
+
+A query is the user's text, not shell code: pass it through a quoted heredoc, because in double quotes its backticks
+or `$(...)` would run. Use a different terminator if the query contains this one.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" load --all-sessions && bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" report
+IFS= read -r -d '' QUERY <<'ANALYZE_SQL_END_2e70' || true
+SELECT tool_name, COUNT(*) AS n FROM events WHERE tool_name IS NOT NULL GROUP BY tool_name ORDER BY n DESC LIMIT 20
+ANALYZE_SQL_END_2e70
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" sql "$QUERY"
 ```
 
-**Inspect sessions:**
+Useful views: `v_tool_usage_by_agent`, `v_tokens_by_agent`, `v_subagent_dispatch`, `v_iteration_rate`,
+`v_rejection_rate`, `v_session_summary`.
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" sessions
-```
+## Read the report with care
 
-**Ad-hoc SQL:**
+Its "Improvement Opportunities" are simple thresholds, not findings.
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" sql "SELECT agent_type, COUNT(*) FROM events GROUP BY agent_type"
-```
+Versions up to 1.14 also recorded tool calls live, and some secrets got past the redaction. If
+`.claude/observability/events.db` exists from that time, tell the user, and recommend deleting `events.db*` and
+`events.jsonl` there. `retention --all` isn't enough, because it leaves other tables and the JSONL file. Delete them
+only if the user agrees.
 
-## What You'll See
-
-### Report Sections
-
-| Section | Description |
-|---------|-------------|
-| Session Overview | All loaded sessions with timestamps, branch, event count, subagent count |
-| Tool Usage by Agent | Which tools each agent called and how often |
-| Skill / MCP Invocations | MCP tool calls per agent (graphify, personal-kb, etc.) |
-| Thinking Effort | Thinking block count and character totals by agent |
-| Token Usage | Input/output/cache tokens by agent and model |
-| Subagent Dispatches & Iteration Rate | How many times each subagent type was dispatched per session |
-| Rejection Rate | Stop-hook block/approve/deny decisions per agent |
-| Improvement Opportunities | Automated heuristics (see below) |
-
-### Improvement Heuristics
-
-The report automatically flags:
-
-- **High iteration rate** — any subagent with >1.5 dispatches/session → check prompt clarity / verification gates
-- **High block rate** — agent with >30% stop-hook blocks → review verification-hook strictness or agent output contract
-- **Unused tools** — tools declared in agent `tools:` allowlist but never invoked → consider removing
-- **Tool overreach** — tools invoked but not in declared allowlist → check agent definition
-- **No MCP usage** — Riko/Senku/Lawliet with zero `mcp__*` calls → graphify/personal-kb not connected
-- **Model mismatch** — declared model in agent frontmatter differs from actual events model
-
-### Output Files
-
-- `.claude/observability/events.db` — SQLite database (local, gitignored)
-- `.claude/observability/report.md` — Latest report (local, gitignored)
-
-## Database Schema
-
-Events, sessions, subagents, and iteration logs are stored in SQLite.
-Analytical views are available for ad-hoc queries:
-
-```
-v_tool_usage_by_agent    v_skill_invocations   v_thinking_by_agent
-v_tokens_by_agent        v_subagent_dispatch   v_iteration_rate
-v_rejection_rate         v_session_summary
-```
-
-Example queries:
-
-```bash
-# Top tools across all agents
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" sql "SELECT tool_name, COUNT(*) n FROM events WHERE tool_name IS NOT NULL GROUP BY tool_name ORDER BY n DESC LIMIT 20"
-
-# Token spend by model
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" sql "SELECT model, SUM(input_tokens) input, SUM(output_tokens) output FROM events WHERE role='assistant' GROUP BY model"
-```
-
-## Live Hook Sink (M2)
-
-Events are also captured live as Claude Code runs via hooks in `hooks/hooks.json`.
-Every tool use, subagent dispatch, and session end is written to the same
-`.claude/observability/events.db` by `hooks/scripts/log-event.sh`. Secrets in
-tool inputs are redacted automatically using the shared patterns in `scripts/analyze/redact.py`.
-
-## Retention
-
-Delete old events to keep the database size manageable:
-
-```bash
-# Delete events older than 30 days
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" retention --days 30
-
-# Wipe everything
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" retention --all
-```
-
-Both commands vacuum the database afterward. Safe to re-run.
-
-## Task
-
-Parse transcripts and surface insights for: $ARGUMENTS
-
-Start with:
-
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" load --all-sessions
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/analyze.sh" report
-```
+<request>
+$ARGUMENTS
+</request>

@@ -8,9 +8,8 @@ set -euo pipefail
 TEMP_FILES=()
 cleanup() {
     if [[ ${#TEMP_FILES[@]} -gt 0 ]]; then
-        for temp_file in "${TEMP_FILES[@]}"; do
-            [[ -f "$temp_file" ]] && rm -f "$temp_file"
-        done
+        # No test before rm: a false one as the last command would make a good run exit 1
+        rm -f "${TEMP_FILES[@]}"
     fi
 }
 trap cleanup EXIT
@@ -51,7 +50,7 @@ FILES UPDATED:
     - CHANGELOG.md                           # New version section
 
 CHANGELOG GENERATION:
-    - Finds commits since last tag (or all commits if no tags)
+    - Lists commits since the commit that set the current version, without merges
     - Categorizes by conventional commit type (feat, fix, other)
     - Generates dated changelog section with grouped changes
 EOF
@@ -143,6 +142,19 @@ esac
 
 echo "Version bump: $CURRENT_VERSION -> $NEW_VERSION ($BUMP_TYPE)"
 
+# Changelog range, worked out before any file changes so that a failure leaves nothing half-bumped.
+# Start at the commit that released the version in HEAD, not at the last tag: some
+# releases were never tagged, and their entries would be listed a second time.
+# HEAD's version, because plugin.json on disk may hold an uncommitted bump.
+MANIFEST=".claude-plugin/plugin.json"
+RELEASED_VERSION=$(git -C "$PLUGIN_ROOT" show "HEAD:$MANIFEST" | jq -r '.version')
+RELEASE_COMMIT=$(git -C "$PLUGIN_ROOT" log -1 --format=%H -S"\"version\": \"$RELEASED_VERSION\"" -- "$MANIFEST")
+if [[ -z "$RELEASE_COMMIT" ]]; then
+    echo "Error: cannot find the commit that set version $RELEASED_VERSION in $MANIFEST" >&2
+    exit 1
+fi
+COMMITS=$(git -C "$PLUGIN_ROOT" log --no-merges --format="%s" "$RELEASE_COMMIT..HEAD")
+
 # Dry-run gate
 if [[ "$DRY_RUN" == true ]]; then
     echo ""
@@ -150,9 +162,13 @@ if [[ "$DRY_RUN" == true ]]; then
     echo ""
     echo "Would update:"
     echo "  - $PLUGIN_JSON"
+    echo "  - $PLUGIN_ROOT/.claude-plugin/marketplace.json"
     echo "  - $PLUGIN_ROOT/docs/index.md"
     echo "  - $PLUGIN_ROOT/docs/slides/agent-flow-introduction.html"
     echo "  - $PLUGIN_ROOT/CHANGELOG.md"
+    echo ""
+    echo "Commits for the changelog (since $RELEASED_VERSION, ${RELEASE_COMMIT:0:7}):"
+    [[ -z "$COMMITS" ]] || sed 's/^/  - /' <<< "$COMMITS"
     if [[ "$COMMIT_CHANGES" == true ]]; then
         echo ""
         echo "Would create git commit and tag: v$NEW_VERSION"
@@ -205,16 +221,6 @@ fi
 
 # Generate changelog entry from git log
 echo "Generating changelog entry..."
-
-# Find last git tag
-LAST_TAG=$(git -C "$PLUGIN_ROOT" tag --sort=-v:refname | head -n1 || echo "")
-
-# Get commits since last tag (or all commits if no tags)
-if [[ -z "$LAST_TAG" ]]; then
-    COMMITS=$(git -C "$PLUGIN_ROOT" log --format="%s" 2>/dev/null || echo "")
-else
-    COMMITS=$(git -C "$PLUGIN_ROOT" log --format="%s" "$LAST_TAG..HEAD" 2>/dev/null || echo "")
-fi
 
 # Categorize commits
 ADDED_ITEMS=()
@@ -315,8 +321,6 @@ if [[ "$COMMIT_CHANGES" == true ]]; then
 chore: bump version to $NEW_VERSION
 
 $(echo -e "$COMMIT_DETAILS")
-
-Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>
 EOF
 )"
 

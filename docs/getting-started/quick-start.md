@@ -1,146 +1,55 @@
 # Quick Start
 
-Get productive with Agent Flow in 5 minutes.
+## Install
 
-## Installation
+In Claude Code:
 
 ```
 /plugin marketplace add josix/agent-flow
 /plugin install agent-flow@josix-plugins
 ```
 
-Or clone and load it directly:
+You need `jq` and `git`. For other ways to install, see [Installation](installation.md).
 
-```bash
-git clone https://github.com/josix/agent-flow.git ~/agent-flow
-claude --plugin-dir ~/agent-flow
-```
+## Run a task
 
-## Your First Orchestration
-
-### Step 1: Start a Session
-
-Navigate to your project:
-
-```bash
-cd your-project
-claude          # add --plugin-dir ~/agent-flow if you cloned
-```
-
-### Step 2: Run Your First Task
+Open Claude Code in your project and describe the change:
 
 ```
-/orchestrate Add input validation to the user registration form
+/orchestrate Add input validation to the registration form
 ```
 
-> **Working in a fresh project with no existing code?** Try the [first orchestration walkthrough](first-orchestration.md) instead — the example above assumes an existing form to modify.
+The orchestrator tells you which profile it chose. Agents then explore, plan, implement, review and test. You may be asked one question about the task, to confirm the plan of a complex change, and to approve the workflow that runs the implementation.
 
-Watch as:
-1. **Riko** explores your codebase
-2. **Senku** creates an implementation plan
-3. **Loid** implements the changes
-4. **Lawliet** reviews code quality
-5. **Alphonse** verifies tests and build
+For an empty directory, follow [Your First Orchestration](first-orchestration.md).
 
-Depending on the profile, Riko and Senku may be skipped; Lawliet and Alphonse always run, in parallel, and Codex joins under standard/thorough if installed. Complex tasks pause once for plan confirmation.
+## Read the result
 
-### Step 3: Review the Result
+The first line of the report says whether the change is done. A fully checked run ends with:
 
-When you see:
 ```
 <orchestration-complete>TASK VERIFIED</orchestration-complete>
 ```
 
-Your task is complete with:
-- All tests passing
-- No type or lint errors (checked by Lawliet)
-- Build successful
+Without that marker the change is not verified, and the report says why: open findings, a check that couldn't run, or a question for you. See [Results](../guides/using-orchestrate.md#results).
 
-If review findings remain after the round cap, the report lists them under "Open findings" and no completion marker is printed.
+## Useful next commands
 
-## Deep-Dive for Context
+| You want to | Command |
+|---|---|
+| Understand an unfamiliar repository first | `/deep-dive`, then `/orchestrate --use-deep-dive <task>` |
+| Get an answer or a comparison instead of a change | `/orchestrate investigate why <something happens>` |
+| Learn one topic from an interactive page | `/agent-flow:explain <topic>` |
 
-For larger tasks, gather context first:
+Options such as `--use-deep-dive` go before the task text.
 
-```
-/deep-dive
-```
+## Good to know
 
-Then use that context:
+- Files that Agent Flow creates are ignored by Git. It adds a block to your `.gitignore` [for that](../reference/state-files.md#generated-artifacts-gitignore).
+- A [hook](../reference/hooks.md#stop) runs your tests before Claude finishes a turn that changed code, also outside `/orchestrate`.
+- Your code isn't sent to another provider unless you [enable Codex](../guides/using-codex-review.md).
 
-```
-/orchestrate --use-deep-dive Add password reset functionality
-```
+## Next steps
 
-## Quick Reference
-
-### Commands
-
-| Command | Purpose |
-|---------|---------|
-| `/orchestrate <task>` | Execute a complex task |
-| `/orchestrate --use-deep-dive <task>` | Execute with existing context |
-| `/team-orchestrate <task>` | Deprecated — forwards to `/orchestrate` |
-| `/deep-dive` | Explore entire codebase |
-| `/deep-dive --focus=<path>` | Explore specific area |
-| `/deep-dive --refresh` | Update existing context |
-| `/agent-flow:explain <topic>` | Generate an interactive HTML explainer for a codebase topic |
-| `/agent-flow:analyze` | Load session transcripts and report on subagent behavior |
-
-### Agents
-
-| Agent | Role | When Active |
-|-------|------|-------------|
-| Riko | Explorer | Finding files, understanding patterns |
-| Senku | Planner | Creating implementation strategy |
-| Loid | Executor | Writing and editing code |
-| Lawliet | Reviewer | Checking code quality |
-| Alphonse | Verifier | Running tests and validation |
-| Speedwagon | Author | Writing `/explain` modules (not part of `/orchestrate`) |
-
-### State Files
-
-| File | Purpose |
-|------|---------|
-| `.claude/orchestration.local.md` | Tracks orchestration progress |
-| `.claude/deep-dive.local.md` | Stores codebase context |
-
-You don't need to edit `.gitignore`. agent-flow adds a managed block to it the first time a command runs. Set `AGENT_FLOW_NO_GITIGNORE` to any non-empty value to opt out.
-
-## Example Workflow
-
-```bash
-# Start new session
-claude --plugin-dir ~/agent-flow
-
-# Gather codebase context (optional but recommended)
-/deep-dive
-
-# Implement features using context
-/orchestrate --use-deep-dive Add user authentication
-/orchestrate --use-deep-dive Add password reset
-/orchestrate --use-deep-dive Add email verification
-
-# Refresh context after major changes
-/deep-dive --refresh
-```
-
-## Tips for Success
-
-1. **Be specific** - "Add JWT authentication with refresh tokens" > "Add auth"
-
-2. **Use deep-dive first** - For unfamiliar codebases, the upfront investment pays off
-
-3. **Trust the verification** - When it says VERIFIED, the code passed all checks (a capped run lists open findings instead)
-
-4. **Let the system ask questions** - If your request is vague, it will clarify
-
-5. **Check the summary** - Always review what was implemented and verified
-
-## Next Steps
-
-- [Your First Orchestration](first-orchestration.md) - Walkthrough for an empty project
-- [Installation Guide](installation.md) - Detailed setup instructions
-- [Using Orchestrate](../guides/using-orchestrate.md) - In-depth orchestration guide
-- [Using Deep-Dive](../guides/using-deep-dive.md) - Context gathering guide
-- [The "Subagents LIE" Principle](../concepts/subagents-lie.md) - Why verification matters
+- [Using Orchestrate](../guides/using-orchestrate.md)
+- [The "Subagents LIE" Principle](../concepts/subagents-lie.md)

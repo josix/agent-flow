@@ -1,54 +1,14 @@
 #!/bin/bash
 
 # Agent Flow State Update Script
-# Updates state file for tracking orchestration progress
-# Following ralph-loop patterns for atomic file operations
+# Updates .claude/orchestration.local.md, the state file of one /orchestrate run.
 
 set -euo pipefail
 
-# Temp file cleanup trap
-TEMP_FILE=""
-cleanup() {
-  [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]] && rm -f "$TEMP_FILE"
-  return 0
-}
-trap cleanup EXIT
+source "$(dirname "${BASH_SOURCE[0]}")/lib/state-file.sh"
 
-# YAML escaping: collapse newlines, escape backslashes and double-quotes, wrap in quotes.
-# All intent values must be stored as single-line escaped scalars.
-escape_yaml() {
-  local s="$1"
-  s="${s//$'\n'/ }"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  echo "\"$s\""
-}
-
-# Frontmatter is the block between the first two `---` lines only. A sed range
-# would reopen at the body's `---` separator and pull body lines into the rewrite.
-frontmatter() {
-  awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$1"
-}
-
-# State file location
 STATE_FILE=".claude/orchestration.local.md"
-
-# Parse arguments
-PHASE=""
-ITERATION=""
-GATE_RESULT=""
-COMPLETE=false
-AGENT=""
-MESSAGE=""
-# task_complexity = task-classification tier (NOT complexipy code/cognitive complexity)
-TASK_COMPLEXITY=""
-REPORT_REQUESTED=""
-INTENT_GOAL=""
-INTENT_DESCRIPTION=""
-INTENT_ACTIONS=""
-INTENT_CONSTRAINTS=""
-INTENT_ASSUMPTIONS=""
-CODEX_DIVERGENCE_ROUNDS=""
+trap cleanup EXIT
 
 print_usage() {
   cat << 'HELP_EOF'
@@ -59,33 +19,29 @@ USAGE:
 
 OPTIONS:
   --phase <phase>                  Update current phase (exploration, planning, implementation, review, verification, complete)
-  --iteration <n>                  Update iteration count
-  --gate-result <result>           Log gate result (passed, failed, skipped)
+  --gate-result <result>           Log gate result (passed, failed, skipped, unverified)
   --agent <name>                   Agent that performed the action (Riko, Senku, Loid, Lawliet, Alphonse)
   --message <text>                 Log message for the action
+  --message-stdin                  Read the log message from stdin
   --complete                       Mark orchestration as complete
-  --set-task-complexity <value>    Set task_complexity tier (task-classification tier, NOT complexipy code complexity)
+  --set-task-complexity <value>    Set task_complexity (task-classification tier, not a code-complexity score)
   --set-report-requested <value>   Set report_requested flag (true or false)
-  --set-intent-goal <value>        Set intent.goal (single-line; newlines collapsed)
-  --set-intent-description <value> Set intent.description (single-line; newlines collapsed)
-  --set-intent-actions <value>     Set intent.actions (single-line; newlines collapsed)
-  --set-intent-constraints <value> Set intent.constraints (single-line; newlines collapsed)
-  --set-intent-assumptions <value> Set intent.assumptions (single-line; newlines collapsed)
-  --set-codex-divergence-rounds <n> Set Phase-4 Codex/Lawliet divergence round counter.
+  --set-intent-<key> <value>       Set intent.<key>: goal, description, actions, constraints or assumptions
+  --set-intent-stdin <key>         Read intent.<key> from stdin
+  --iteration <n>                  Ignored; accepted for one release
+  --set-codex-divergence-rounds <n>  Ignored; accepted for one release
   -h, --help                       Show this help message
+
+Use a -stdin form for text that came from a user or an agent, so the shell never
+interprets its quotes, backticks or $(). One call can read only one value from stdin.
+A value containing line breaks is stored as one quoted line with \n escapes.
 
 EXAMPLES:
   # Move to planning phase
   update-orchestration-state.sh --phase planning --gate-result passed --agent Riko --message "Found 5 relevant files"
 
-  # Log implementation progress
-  update-orchestration-state.sh --phase implementation --agent Loid --message "Completed step 3 of 5"
-
   # Mark gate as failed
   update-orchestration-state.sh --gate-result failed --agent Alphonse --message "3 tests failing"
-
-  # Increment iteration
-  update-orchestration-state.sh --iteration 2
 
   # Mark as complete
   update-orchestration-state.sh --complete --agent Alphonse --message "All tests passing"
@@ -95,397 +51,266 @@ STATE FILE:
 HELP_EOF
 }
 
+# ---------------------------------------------------------------------------
+# Arguments
+# ---------------------------------------------------------------------------
+PHASE=""
+GATE_RESULT=""
+COMPLETE=false
+AGENT=""
+MESSAGE=""
+TASK_COMPLEXITY=""
+REPORT_REQUESTED=""
+INTENT_KEYS="goal description actions constraints assumptions"
+INTENT_goal=""
+INTENT_description=""
+INTENT_actions=""
+INTENT_constraints=""
+INTENT_assumptions=""
+INTENT_SET=false
+STDIN_TARGET=""
+
+# set_intent <key> <text>
+set_intent() {
+  [[ "$2" =~ [^[:space:]] ]] || fail "intent $1 is empty"
+  case "$1" in
+    goal) INTENT_goal="$2" ;;
+    description) INTENT_description="$2" ;;
+    actions) INTENT_actions="$2" ;;
+    constraints) INTENT_constraints="$2" ;;
+    assumptions) INTENT_assumptions="$2" ;;
+  esac
+  INTENT_SET=true
+}
+
+claim_stdin() {
+  [[ -z "$STDIN_TARGET" ]] || fail "only one option per call can read stdin"
+  STDIN_TARGET="$1"
+}
+
 while [[ $# -gt 0 ]]; do
-  case $1 in
+  case "$1" in
     -h|--help)
       print_usage
       exit 0
       ;;
-    --phase)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --phase requires an argument" >&2
-        exit 1
-      fi
-      case "$2" in
-        exploration|planning|implementation|review|verification|complete) ;;
-        *) echo "Error: --phase must be one of exploration, planning, implementation, review, verification, complete (got: $2)" >&2; exit 1 ;;
-      esac
-      PHASE="$2"
-      shift 2
-      ;;
-    --iteration)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --iteration requires a number argument" >&2
-        exit 1
-      fi
-      if ! [[ "$2" =~ ^[0-9]+$ ]]; then
-        echo "Error: --iteration must be a positive integer, got: $2" >&2
-        exit 1
-      fi
-      ITERATION="$2"
-      shift 2
-      ;;
-    --gate-result)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --gate-result requires an argument (passed, failed, skipped)" >&2
-        exit 1
-      fi
-      case "$2" in
-        passed|failed|skipped) ;;
-        *) echo "Error: --gate-result must be passed, failed, or skipped (got: $2)" >&2; exit 1 ;;
-      esac
-      GATE_RESULT="$2"
-      shift 2
-      ;;
-    --agent)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --agent requires a name argument" >&2
-        exit 1
-      fi
-      AGENT="$2"
-      shift 2
-      ;;
-    --message)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --message requires a text argument" >&2
-        exit 1
-      fi
-      MESSAGE="${2//$'\n'/ }"  # one log line; a bare "---" line would read as a separator
-      shift 2
-      ;;
     --complete)
       COMPLETE=true
       shift
+      continue
       ;;
-    --set-task-complexity)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-task-complexity requires a value" >&2
-        exit 1
-      fi
-      TASK_COMPLEXITY="$2"
-      shift 2
+    --message-stdin)
+      claim_stdin message
+      shift
+      continue
       ;;
-    --set-report-requested)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-report-requested requires a value (true or false)" >&2
-        exit 1
-      fi
-      if [[ "$2" != "true" && "$2" != "false" ]]; then
-        echo "Error: --set-report-requested must be true or false, got: $2" >&2
-        exit 1
-      fi
-      REPORT_REQUESTED="$2"
-      shift 2
+    --iteration|--set-codex-divergence-rounds)
+      echo "Warning: $1 is no longer used and was ignored" >&2
+      shift
+      if [[ "${1:-}" =~ ^[0-9]+$ ]]; then shift; fi
+      continue
       ;;
-    --set-intent-goal)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-intent-goal requires a value" >&2
-        exit 1
-      fi
-      INTENT_GOAL="$2"
-      shift 2
-      ;;
-    --set-intent-description)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-intent-description requires a value" >&2
-        exit 1
-      fi
-      INTENT_DESCRIPTION="$2"
-      shift 2
-      ;;
-    --set-intent-actions)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-intent-actions requires a value" >&2
-        exit 1
-      fi
-      INTENT_ACTIONS="$2"
-      shift 2
-      ;;
-    --set-intent-constraints)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-intent-constraints requires a value" >&2
-        exit 1
-      fi
-      INTENT_CONSTRAINTS="$2"
-      shift 2
-      ;;
-    --set-intent-assumptions)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-intent-assumptions requires a value" >&2
-        exit 1
-      fi
-      INTENT_ASSUMPTIONS="$2"
-      shift 2
-      ;;
-    --set-codex-divergence-rounds)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --set-codex-divergence-rounds requires a number argument" >&2
-        exit 1
-      fi
-      if ! [[ "$2" =~ ^[0-9]+$ ]]; then
-        echo "Error: --set-codex-divergence-rounds must be a non-negative integer, got: $2" >&2
-        exit 1
-      fi
-      CODEX_DIVERGENCE_ROUNDS="$2"
-      shift 2
-      ;;
+    --phase|--gate-result|--agent|--message|--set-task-complexity|--set-report-requested|--set-intent-stdin) ;;
+    --set-intent-goal|--set-intent-description|--set-intent-actions|--set-intent-constraints|--set-intent-assumptions) ;;
     *)
       echo "Error: Unknown option: $1" >&2
-      print_usage
+      print_usage >&2
       exit 1
       ;;
   esac
+
+  # Every remaining option takes a value
+  [[ -n "${2:-}" ]] || fail "$1 requires a value"
+  case "$1" in
+    --phase)
+      case "$2" in
+        exploration|planning|implementation|review|verification|complete) PHASE="$2" ;;
+        *) fail "--phase must be one of exploration, planning, implementation, review, verification, complete (got: $2)" ;;
+      esac
+      ;;
+    --gate-result)
+      case "$2" in
+        passed|failed|skipped|unverified) GATE_RESULT="$2" ;;
+        *) fail "--gate-result must be passed, failed, skipped or unverified (got: $2)" ;;
+      esac
+      ;;
+    --agent)
+      # The log has one line per field, so a line break here could forge another field
+      if [[ "$2" =~ [[:cntrl:]] ]]; then fail "--agent must be a single line"; fi
+      AGENT="$2"
+      ;;
+    --message)
+      MESSAGE="$2"
+      ;;
+    --set-task-complexity)
+      TASK_COMPLEXITY="$2"
+      ;;
+    --set-report-requested)
+      case "$2" in
+        true|false) REPORT_REQUESTED="$2" ;;
+        *) fail "--set-report-requested must be true or false, got: $2" ;;
+      esac
+      ;;
+    --set-intent-stdin)
+      case " $INTENT_KEYS " in
+        *" $2 "*) claim_stdin "$2" ;;
+        *) fail "--set-intent-stdin must be one of: $INTENT_KEYS (got: $2)" ;;
+      esac
+      ;;
+    --set-intent-*)
+      set_intent "${1#--set-intent-}" "$2"
+      ;;
+  esac
+  shift 2
 done
 
-# Check if state file exists
 if [[ ! -f "$STATE_FILE" ]]; then
   echo "Error: State file not found: $STATE_FILE" >&2
   echo "Run init-orchestration.sh first to initialize orchestration" >&2
   exit 1
 fi
+if ! has_frontmatter "$STATE_FILE"; then
+  fail "$STATE_FILE has no complete frontmatter block; run init-orchestration.sh to start again"
+fi
 
-# Get current timestamp
+if [[ -n "$STDIN_TARGET" ]]; then
+  STDIN_TEXT=$(cat)
+  if [[ "$STDIN_TARGET" == message ]]; then
+    [[ "$STDIN_TEXT" =~ [^[:space:]] ]] || fail "--message-stdin got no text on stdin"
+    MESSAGE="$STDIN_TEXT"
+  else
+    set_intent "$STDIN_TARGET" "$STDIN_TEXT"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Rewrite the frontmatter
+# ---------------------------------------------------------------------------
 TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-# Create temp file for atomic update
-TEMP_FILE="${STATE_FILE}.tmp.$$"
-
-# Read current state
-CURRENT_PHASE=$(frontmatter "$STATE_FILE" | grep '^current_phase:' | sed 's/current_phase: *//' | tr -d '"')
-CURRENT_ITERATION=$(frontmatter "$STATE_FILE" | grep '^iteration:' | sed 's/iteration: *//')
-
-# Determine new phase and iteration
+CURRENT_PHASE=$(fm_value "$STATE_FILE" current_phase)
 NEW_PHASE="${PHASE:-$CURRENT_PHASE}"
-NEW_ITERATION="${ITERATION:-$CURRENT_ITERATION}"
-
 if [[ "$COMPLETE" == true ]]; then
   NEW_PHASE="complete"
 fi
 
-# Detect whether a migration is needed (legacy file missing task_complexity/intent block).
-# Check each field independently to avoid injecting duplicates in partially-migrated files.
-NEEDS_MIGRATION=false
-MIGRATE_TASK_COMPLEXITY=false
-MIGRATE_REPORT_REQUESTED=false
-MIGRATE_INTENT=false
-MIGRATE_CODEX_DIVERGENCE=false
-INTENT_FLAG_ACTIVE=false
-if [[ -n "$TASK_COMPLEXITY" || -n "$REPORT_REQUESTED" || -n "$INTENT_GOAL" || -n "$INTENT_DESCRIPTION" || -n "$INTENT_ACTIONS" || -n "$INTENT_CONSTRAINTS" || -n "$INTENT_ASSUMPTIONS" || -n "$CODEX_DIVERGENCE_ROUNDS" ]]; then
-  INTENT_FLAG_ACTIVE=true
-fi
-if [[ "$INTENT_FLAG_ACTIVE" == true ]]; then
-  if ! grep -q '^task_complexity:' "$STATE_FILE"; then
-    MIGRATE_TASK_COMPLEXITY=true
-    NEEDS_MIGRATION=true
-  fi
-  if ! grep -q '^report_requested:' "$STATE_FILE"; then
-    MIGRATE_REPORT_REQUESTED=true
-    NEEDS_MIGRATION=true
-  fi
-  if ! grep -q '^intent:' "$STATE_FILE"; then
-    MIGRATE_INTENT=true
-    NEEDS_MIGRATION=true
-  fi
-  if ! grep -q '^codex_divergence_rounds:' "$STATE_FILE"; then
-    MIGRATE_CODEX_DIVERGENCE=true
-    NEEDS_MIGRATION=true
-  fi
-  if [[ "$NEEDS_MIGRATION" == true ]]; then
-    echo "Note: migrated legacy state file — added task_complexity/report_requested/intent/codex_divergence_rounds schema block" >&2
-  fi
-fi
+# The line of an intent key as it stands in the state file
+current_intent_line() {
+  frontmatter "$STATE_FILE" | awk -v k="  $1:" '
+    /^[^ #]/ { in_intent = /^intent:/ }
+    in_intent && index($0, k) == 1 && !n++ { print }'
+}
 
-# Update the frontmatter
-{
-  # Read frontmatter and update values
-  sed -n '1,/^---$/p' "$STATE_FILE" | head -1
+print_intent_block() {
+  local key var line
+  echo "intent:"
+  for key in $INTENT_KEYS; do
+    var="INTENT_$key"
+    if [[ -n "${!var}" ]]; then
+      line="  $key: $(yaml_quote "${!var}")"
+    else
+      line=$(current_intent_line "$key")
+    fi
+    printf '%s\n' "${line:-  $key: \"\"}"
+  done
+}
 
-  # Process frontmatter content
-  frontmatter "$STATE_FILE" | while IFS= read -r line; do
+# Sections are tracked so that a key only matches inside its own block. Keys this
+# script doesn't know, such as those in files written by older versions, are kept.
+print_frontmatter() {
+  local line section="" gate="" seen=" "
+  while IFS= read -r line; do
     case "$line" in
-      "current_phase:"*)
-        echo "current_phase: \"$NEW_PHASE\""
+      \#*)
+        printf '%s\n' "$line"
+        continue
         ;;
-      "iteration:"*)
-        echo "iteration: $NEW_ITERATION"
-        ;;
-      "codex_divergence_rounds:"*)
-        if [[ -n "$CODEX_DIVERGENCE_ROUNDS" ]]; then
-          echo "codex_divergence_rounds: $CODEX_DIVERGENCE_ROUNDS"
-        else
-          echo "$line"
-        fi
-        ;;
-      "active:"*)
-        if [[ "$COMPLETE" == true ]]; then
-          echo "active: false"
-        else
-          echo "$line"
-        fi
-        ;;
-      "task:"*)
-        echo "$line"
-        if [[ "$NEEDS_MIGRATION" == true ]]; then
-          # Inject only what is actually missing to avoid duplicate keys.
-          if [[ "$MIGRATE_TASK_COMPLEXITY" == true ]]; then
-            echo "# task_complexity = task-classification tier (NOT complexipy code/cognitive complexity)"
-            if [[ -n "$TASK_COMPLEXITY" ]]; then
-              echo "task_complexity: $(escape_yaml "$TASK_COMPLEXITY")"
-            else
-              echo "task_complexity: \"unclassified\""
-            fi
-          fi
-          if [[ "$MIGRATE_REPORT_REQUESTED" == true ]]; then
-            if [[ -n "$REPORT_REQUESTED" ]]; then
-              echo "report_requested: $REPORT_REQUESTED"
-            else
-              echo "report_requested: false"
-            fi
-          fi
-          if [[ "$MIGRATE_INTENT" == true ]]; then
-            echo "intent:"
-            if [[ -n "$INTENT_GOAL" ]]; then
-              echo "  goal: $(escape_yaml "$INTENT_GOAL")"
-            else
-              echo "  goal: \"\""
-            fi
-            if [[ -n "$INTENT_DESCRIPTION" ]]; then
-              echo "  description: $(escape_yaml "$INTENT_DESCRIPTION")"
-            else
-              echo "  description: \"\""
-            fi
-            if [[ -n "$INTENT_ACTIONS" ]]; then
-              echo "  actions: $(escape_yaml "$INTENT_ACTIONS")"
-            else
-              echo "  actions: \"\""
-            fi
-            if [[ -n "$INTENT_CONSTRAINTS" ]]; then
-              echo "  constraints: $(escape_yaml "$INTENT_CONSTRAINTS")"
-            else
-              echo "  constraints: \"\""
-            fi
-            if [[ -n "$INTENT_ASSUMPTIONS" ]]; then
-              echo "  assumptions: $(escape_yaml "$INTENT_ASSUMPTIONS")"
-            else
-              echo "  assumptions: \"\""
-            fi
-          fi
-          if [[ "$MIGRATE_CODEX_DIVERGENCE" == true ]]; then
-            if [[ -n "$CODEX_DIVERGENCE_ROUNDS" ]]; then
-              echo "codex_divergence_rounds: $CODEX_DIVERGENCE_ROUNDS"
-            else
-              echo "codex_divergence_rounds: 0"
-            fi
-          fi
-          # Skip this iteration's set-* flags since we just wrote them above
-          NEEDS_MIGRATION=false
-        fi
-        ;;
-      # task_complexity = task-classification tier (NOT complexipy code/cognitive complexity)
-      "task_complexity:"*)
-        if [[ -n "$TASK_COMPLEXITY" ]]; then
-          echo "task_complexity: $(escape_yaml "$TASK_COMPLEXITY")"
-        else
-          echo "$line"
-        fi
-        ;;
-      "report_requested:"*)
-        if [[ -n "$REPORT_REQUESTED" ]]; then
-          echo "report_requested: $REPORT_REQUESTED"
-        else
-          echo "$line"
-        fi
-        ;;
-      "  goal:"*)
-        if [[ -n "$INTENT_GOAL" ]]; then
-          echo "  goal: $(escape_yaml "$INTENT_GOAL")"
-        else
-          echo "$line"
-        fi
-        ;;
-      "  description:"*)
-        if [[ -n "$INTENT_DESCRIPTION" ]]; then
-          echo "  description: $(escape_yaml "$INTENT_DESCRIPTION")"
-        else
-          echo "$line"
-        fi
-        ;;
-      "  actions:"*)
-        if [[ -n "$INTENT_ACTIONS" ]]; then
-          echo "  actions: $(escape_yaml "$INTENT_ACTIONS")"
-        else
-          echo "$line"
-        fi
-        ;;
-      "  constraints:"*)
-        if [[ -n "$INTENT_CONSTRAINTS" ]]; then
-          echo "  constraints: $(escape_yaml "$INTENT_CONSTRAINTS")"
-        else
-          echo "$line"
-        fi
-        ;;
-      "  assumptions:"*)
-        if [[ -n "$INTENT_ASSUMPTIONS" ]]; then
-          echo "  assumptions: $(escape_yaml "$INTENT_ASSUMPTIONS")"
-        else
-          echo "$line"
-        fi
-        ;;
-      "  ${CURRENT_PHASE}:")
-        # Found the gate section for the current phase
-        echo "$line"
-        # Read the next line (status line) and update if gate-result provided
-        if IFS= read -r status_line; then
-          if [[ -n "$GATE_RESULT" ]] && [[ "$status_line" == *"status:"* ]]; then
-            echo "    status: \"$GATE_RESULT\""
-          else
-            echo "$status_line"
-          fi
-        fi
-        ;;
-      *)
-        echo "$line"
+      [!\ ]*:*)
+        section="${line%%:*}"
+        gate=""
+        seen="$seen$section "
         ;;
     esac
-  done
+    case "$section" in
+      current_phase) line="current_phase: \"$NEW_PHASE\"" ;;
+      active)
+        if [[ "$COMPLETE" == true ]]; then line="active: false"; fi
+        ;;
+      task_complexity)
+        if [[ -n "$TASK_COMPLEXITY" ]]; then line="task_complexity: $(yaml_quote "$TASK_COMPLEXITY")"; fi
+        ;;
+      report_requested)
+        if [[ -n "$REPORT_REQUESTED" ]]; then line="report_requested: $REPORT_REQUESTED"; fi
+        ;;
+      intent)
+        case "$line" in
+          "intent:"*) print_intent_block; continue ;;
+          "  goal:"*|"  description:"*|"  actions:"*|"  constraints:"*|"  assumptions:"*) continue ;;
+        esac
+        ;;
+      gates)
+        case "$line" in
+          "  "[!\ ]*:*) gate="${line#  }"; gate="${gate%%:*}" ;;
+          "    status:"*)
+            if [[ -n "$GATE_RESULT" && "$gate" == "$CURRENT_PHASE" ]]; then
+              line="    status: \"$GATE_RESULT\""
+            fi
+            ;;
+        esac
+        ;;
+    esac
+    printf '%s\n' "$line"
+  done < <(frontmatter "$STATE_FILE")
 
+  # Values set for keys the file didn't have
+  if [[ "$seen" != *" current_phase "* && -n "$NEW_PHASE" ]]; then echo "current_phase: \"$NEW_PHASE\""; fi
+  if [[ "$seen" != *" active "* && "$COMPLETE" == true ]]; then echo "active: false"; fi
+  if [[ "$seen" != *" task_complexity "* && -n "$TASK_COMPLEXITY" ]]; then
+    echo "task_complexity: $(yaml_quote "$TASK_COMPLEXITY")"
+  fi
+  if [[ "$seen" != *" report_requested "* && -n "$REPORT_REQUESTED" ]]; then
+    echo "report_requested: $REPORT_REQUESTED"
+  fi
+  if [[ "$seen" != *" intent "* && "$INTENT_SET" == true ]]; then print_intent_block; fi
+}
+
+# A message stays plain text unless it has line breaks or other control
+# characters, or starts with a quote; then it is one quoted line, so it can't
+# forge another log field or heading.
+MESSAGE_LINE=$(yaml_quote "$MESSAGE")
+case "$MESSAGE_LINE" in
+  '"\"'*|*'\n'*|*'\t'*|*'\u'*) ;;
+  *) MESSAGE_LINE="$MESSAGE" ;;
+esac
+
+begin_write "$STATE_FILE"
+{
+  echo "---"
+  print_frontmatter
   echo "---"
 
   # Append everything after frontmatter
   awk 'c >= 2 { print; next } /^---$/ { c++ }' "$STATE_FILE"
 
-  # Add log entry if we have agent/message info
-  if [[ -n "$AGENT" ]] || [[ -n "$MESSAGE" ]]; then
+  if [[ -n "$AGENT" || -n "$MESSAGE" ]]; then
     # A gate result belongs to the phase it closes (the gate rewritten above),
     # so log it under that phase, not the one being entered.
     LOG_PHASE="$NEW_PHASE"
-    [[ -n "$GATE_RESULT" ]] && LOG_PHASE="$CURRENT_PHASE"
-    # Capitalize first letter of phase (portable across shells)
-    PHASE_CAPITALIZED=$(echo "$LOG_PHASE" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
+    if [[ -n "$GATE_RESULT" ]]; then LOG_PHASE="$CURRENT_PHASE"; fi
     echo ""
-    echo "### Phase: $PHASE_CAPITALIZED"
-    if [[ -n "$AGENT" ]]; then
-      echo "- Agent: $AGENT"
-    fi
-    if [[ -n "$MESSAGE" ]]; then
-      echo "- Message: $MESSAGE"
-    fi
-    if [[ -n "$GATE_RESULT" ]]; then
-      echo "- Gate: $GATE_RESULT"
-    fi
+    echo "### Phase: $(printf '%s\n' "$LOG_PHASE" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }')"
+    if [[ -n "$AGENT" ]]; then printf -- '- Agent: %s\n' "$AGENT"; fi
+    if [[ -n "$MESSAGE" ]]; then printf -- '- Message: %s\n' "$MESSAGE_LINE"; fi
+    if [[ -n "$GATE_RESULT" ]]; then echo "- Gate: $GATE_RESULT"; fi
     echo "- Timestamp: $TIMESTAMP"
     echo ""
   fi
-
 } > "$TEMP_FILE"
 
-# Atomically move temp file to final location
-mv "$TEMP_FILE" "$STATE_FILE"
+commit_write "$STATE_FILE"
 
-# Output status
 echo "Orchestration state updated."
 echo "  Phase: $CURRENT_PHASE -> $NEW_PHASE"
-echo "  Iteration: $NEW_ITERATION"
 if [[ -n "$GATE_RESULT" ]]; then
   echo "  Gate Result: $GATE_RESULT"
 fi
@@ -493,5 +318,3 @@ if [[ "$COMPLETE" == true ]]; then
   echo ""
   echo "Orchestration marked as COMPLETE."
 fi
-
-exit 0

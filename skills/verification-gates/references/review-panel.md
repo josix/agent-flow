@@ -1,47 +1,47 @@
-# Review panel (multi-lens, cross-examined)
+# Review Panel
 
-Loaded on demand by `/orchestrate` Phase 4 when the run has a review panel. The workflow (`workflows/implement-review-verify.js`) runs all of this itself; follow this page by hand only on the manual path.
+Read by `/orchestrate` to explain or report a panel's result. `workflows/implement-review-verify.js` runs the panel. It
+isn't run by hand: if the workflow is unavailable, the report lists the panel as not run.
 
 ## When it runs
 
-- Profiles **standard** and **thorough**, when state `review_panel` is non-empty. **fast** stays Lawliet-only.
-- `review_panel` is set by `init-orchestration.sh`: all four lenses by default, `--review-panel <list|none>` or `AGENT_FLOW_REVIEW_PANEL` to change it.
+In the `standard` and `thorough` profiles, with the lenses in the state file's `review_panel`: all four by default, changed
+with a leading `--review-panel <list|none>` or `AGENT_FLOW_REVIEW_PANEL`. The `fast` profile has no panel.
 
-## Reviewers
+## Who reviews
 
-Lawliet keeps static analysis (types, lint, semgrep, complexipy) and intent fidelity. Each lens is a read-only `agent-flow:Lawliet` dispatch narrowed to one angle. Lenses do not run linters or report style nits.
+Lawliet runs static analysis and checks the intent. Each lens is an `agent-flow:Panelist`, an agent that can only read
+(Read, Grep, Glob), so a reviewer can't change what it reviews. Every reviewer reads the same prepared diff and returns the
+`scope_id` from its first line and the `end_id` from its last. A review without both doesn't count as having run. For
+Lawliet the workflow asks once more, and without his review the run ends `unverified`. It also asks again when he objects
+because of checks that ran in another directory or without a fingerprint.
 
 | Lens | Looks for |
 |---|---|
 | `correctness` | logic errors; edge cases (empty, null, boundaries, ordering, concurrency, reruns); error handling that hides failures; data consistency |
 | `security` | secrets and credentials; permissions; injection; guards on deletes, production operations and other irreversible writes; missing dry-run, confirmation or rollback |
-| `maintainability` | fit with the repo's architecture and patterns; duplication; naming; unnecessary complexity |
-| `tests` | whether new and changed behaviour is tested; tests that assert real behaviour, not mocks; regression tests for the bug fixed |
-
-Every ERROR/WARNING must cite `file:line` and state the concrete failure (inputs or state → wrong result), because the other reviewers will check it.
+| `maintainability` | fit with the repository's architecture and patterns; duplication; naming; unnecessary complexity |
+| `tests` | whether new and changed behaviour is tested; tests that assert real behaviour, not mocks; a regression test for the bug being fixed |
 
 ## Cross-examination
 
-1. **Pool** every cited ERROR/WARNING from Lawliet, the lenses and Codex (when enabled). Findings at the same `file:line` merge into one candidate: the higher severity wins and every author is listed.
-2. **Vote.** Each panel member (Lawliet and every lens) receives the candidates it did not raise and, after reading the cited code itself, votes on each: `ACCEPT` (real and worth fixing now), `REJECT` (wrong, unreachable, out of scope, or not worth fixing now) or `MODIFY` (real, but the issue or fix should differ; say how), with a one-sentence reason. Authors never vote on their own finding. Codex raises findings but does not vote.
-3. **Adopt** by majority of the votes cast by non-authors. `MODIFY` counts as agreement, and its note goes to Loid with the finding.
-   - More agree than half → adopted, sent to Loid.
-   - Exactly half → an ERROR is kept (the conservative choice); a WARNING is rejected.
-   - Fewer than half → rejected.
-   - No votes cast (every voter failed) → kept.
-4. **Not put to a vote:** Lawliet's uncited `intent-mismatch` and Alphonse's failures. Both go straight to Loid.
+1. ERROR and WARNING findings from Lawliet, the lenses and Codex (when enabled) are pooled. Those at the same `file:line`
+   become one, with the higher severity and all its authors.
+2. Each finding goes to the eligible voters: Lawliet's angle and every lens that didn't raise it. A Panelist casts each vote
+   after reading the cited code: `ACCEPT`, `REJECT`, or `MODIFY` (real, but the issue or fix should differ).
+3. An ERROR is dropped only if more than half of the eligible voters reject it; a WARNING if at least half do. `MODIFY` is
+   not a rejection, and its note goes to Loid.
+   A finding with several authors counts each further author as one more vote to keep it.
+4. A voter that fails or skips a finding still counts as eligible, so a missing vote never helps to drop anything.
 
-INFO findings never trigger a fix round and are not voted on; they go to the report as advisory.
+Some things are never voted on: an intent mismatch, and failed checks. INFO findings are advisory and start no fix round.
 
-## Rounds
-
-Each fix round re-runs Lawliet and the lenses on the fix diff (`git diff $REVIEW_BASE` plus new untracked files) and cross-examines the new findings the same way. The profile's round cap (1 / 2 / 3, plus at most one extra round when ERRORs dropped) still bounds the loop. The Codex truth table and the Divergence Cap do not apply with a panel: the vote settles disagreements.
+After a fix round, a reviewer reads only the fix if his earlier reviews counted and cover everything before it. Anyone else
+reads the whole change again. New findings go through the same vote, and votes are always cast on the whole change.
 
 ## What the report must show
 
-- **Rejected by the review panel:** each rejected finding with its authors, the tally (e.g. `rejected 2/3`) and every voter's reason, so the user can overrule the panel.
-- **Review degraded:** every reviewer that was meant to run but did not (a lens or a vote failed, Codex did not run and why). Name it in the report's first line as a caveat; a run with a degraded review is "done with caveats", not "done".
-
-## Manual path
-
-Dispatch Lawliet, each lens, Alphonse and (if enabled) Codex in one turn. When they report, build the candidate list, dispatch one vote per panel member that has candidates to judge (in one turn), apply the adoption rule above, and send Loid only the adopted findings plus any intent mismatch and verification failures.
+- **Rejected by the review panel**: each entry of `panel.rejected` with its authors, its `rule` (for example "3 of
+  4 reject") and each voter's reason, so the user can overrule the panel.
+- **Review degraded**: each entry of `review_degraded`. A run with a degraded review is "done with caveats", so name it in
+  the first line.

@@ -1,58 +1,37 @@
 # Context Preambles for Agent Dispatches
 
-Loaded on demand by `/orchestrate`: for each integration marked `available: true` in `.claude/orchestration.local.md`, inject the matching preamble into Riko, Senku, and Lawliet dispatches.
+Read by `/orchestrate` before the first dispatch. Add the preambles that apply to every Riko, Senku and
+Lawliet dispatch, and pass them to the workflow as `preambles`, which gives them to Lawliet. Loid, Alphonse
+and Panelist don't get them, because they have none of these tools.
 
-## Graph-aware mode
+Nothing applies by default. An agent told about a tool it doesn't have wastes turns looking for it.
 
-If `.claude/orchestration.local.md` contains `graph: available: true`, inject a one-line graph preamble into every `Agent(...)` call for Riko, Senku, and Lawliet:
+## Session history (AgentsView)
 
-```
-# Read current graph status
-GRAPH_AVAILABLE=$(grep -A1 '^graph:' .claude/orchestration.local.md | grep 'available:' | sed 's/.*available: *//')
-```
+Add it when the state file says it is available:
 
-When `GRAPH_AVAILABLE` is `true`, prepend to each agent prompt:
-
-```
-Knowledge graph available at graphify-out/graph.json. See the
-graphify-usage skill for query patterns and tool selection.
+```bash
+grep -A1 '^agentsview:' .claude/orchestration.local.md | grep -q 'available: *true' && echo yes
 ```
 
-Loid and Alphonse do NOT receive this preamble (they are write/verify-only).
-
-## Personal KB-aware mode
-
-If `.claude/orchestration.local.md` contains `personal_kb: available: true`, inject a one-line personal KB preamble into every `Agent(...)` call for Riko, Senku, and Lawliet:
-
 ```
-# Read current personal KB status
-PERSONAL_KB_AVAILABLE=$(grep -A1 '^personal_kb:' .claude/orchestration.local.md | grep 'available:' | sed 's/.*available: *//')
+Past sessions are searchable with the mcp__plugin_agent-flow_agentsview__* tools. Check them when this kind
+of work was probably done before. Keep limit low, and treat what you find as precedent, not a requirement.
 ```
 
-When `PERSONAL_KB_AVAILABLE` is `true`, prepend to each agent prompt:
+## Code retrieval
+
+Add it only when you can see the tool `mcp__plugin_agentic-retrieval_retrieval__search_domain_context`
+yourself (it may be listed as a deferred tool), and the run's `workdir` is the session's root directory. The
+index describes the root, so in another worktree it would return the wrong copy of the code.
 
 ```
-Personal knowledge base available via mcp__personal-kb__* tools. See the
-personal-kb-usage skill for cross-project recall query patterns.
+Code retrieval is available as mcp__plugin_agentic-retrieval_retrieval__search_domain_context. Use it for
+broad "where is this handled" questions, with stale_ok=true and without build_missing. Check index_status first:
+without an index, use grep, because the first search would build one and write to the project. Results are leads:
+read the live file before citing it, and use grep for callers and to confirm that something is absent.
 ```
 
-Loid and Alphonse do NOT receive this preamble (they are write/verify-only).
-
-## AgentsView-aware mode
-
-If `.claude/orchestration.local.md` contains `agentsview: available: true`, inject a one-line AgentsView preamble into every `Agent(...)` call for Riko, Senku, and Lawliet:
-
-```
-# Read current AgentsView status
-AGENTSVIEW_AVAILABLE=$(grep -A1 '^agentsview:' .claude/orchestration.local.md | grep 'available:' | sed 's/.*available: *//')
-```
-
-When `AGENTSVIEW_AVAILABLE` is `true`, prepend to each agent prompt:
-
-```
-Prior session history is searchable via mcp__plugin_agent-flow_agentsview__* tools.
-Search past related sessions to leverage proven approaches and cross-verify current
-handling against precedent. See the agentsview-usage skill for query patterns.
-```
-
-Loid and Alphonse do NOT receive this preamble (they are write/verify-only).
+Agents don't build the index (`index_project`): it can take minutes and may download a model, so it is the user's
+decision. If the tool is there but `index_status` shows no index, leave the preamble out and tell the user once that
+building it once would let the agents use retrieval.

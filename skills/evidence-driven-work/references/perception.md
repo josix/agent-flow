@@ -1,6 +1,6 @@
 # Perception: Observation Surfaces
 
-Ask the running system what it did. Before explaining behaviour, list which surfaces the domain exposes.
+Lookup tables for section 1 of the skill.
 
 ## Question to surface
 
@@ -31,16 +31,6 @@ Illustrative. Confirm the surface exists in your stack.
 1. Read the effective value from the running system, not the file.
 2. If it differs, list what can override: persisted state, caches, precedence rules, defaults at another layer.
 3. Change one layer, then re-read the effective value.
-
-## Measurement hygiene
-
-- Use a baseline window and state the sample size.
-- If a default hides the effect, turn it off for a controlled window, restore it, and record that you restored it.
-- Rank by measured cost, not by the most plausible suspect.
-
-## Recommending a tool to the user
-
-When you cannot reach a surface: name it, say what question it answers, give the exact command or the access you need, and ask. Do not work around the block or extract credentials; see agent-behavior-constraints.
 
 ## Illustrations (de-identified)
 

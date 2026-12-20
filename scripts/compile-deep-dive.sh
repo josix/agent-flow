@@ -1,53 +1,35 @@
 #!/bin/bash
 
 # Agent Flow - Deep Dive Compilation Script
-# Compiles parallel agent findings into structured deep-dive output
-# Following ralph-loop patterns for atomic file operations
+# Merges agent findings into the deep-dive context file.
+# The file is edited in place: only the sections passed on this call change, so
+# a partial update or a bare --mark-complete can't erase earlier findings.
 
 set -euo pipefail
 
-# Temp file cleanup trap
-TEMP_FILE=""
-cleanup() {
-  [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]] && rm -f "$TEMP_FILE"
-  return 0
-}
+source "$(dirname "${BASH_SOURCE[0]}")/lib/state-file.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/report-sections.sh"
 trap cleanup EXIT
 
-# YAML escaping function to prevent injection
-escape_yaml() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  echo "\"$s\""
-}
-
-# Undo escape_yaml on a value read back from the frontmatter, so a recompile
-# doesn't escape it a second time. \x01 stands in for an escaped backslash.
-unescape_yaml() {
-  local s="$1"
-  s="${s//\\\\/$'\x01'}"
-  s="${s//\\\"/\"}"
-  s="${s//$'\x01'/\\}"
-  printf '%s' "$s"
-}
-
-# State file location
 STATE_FILE=".claude/deep-dive.local.md"
 
-# Default values
-OVERVIEW=""
-ARCHITECTURE=""
-CONVENTIONS=""
-ANTIPATTERNS=""
-QUICK_REFERENCE=""
-AGENT_NOTES=""
-TECH_STACK=""
-ENTRY_POINTS=""
-KEY_PATTERNS=""
-PURPOSE=""
-KEY_FLOWS=""
-GOTCHAS=""
+# Section headings in file order
+SECTION_ORDER="Repository Overview|Purpose & Use Cases|Architecture Map|Key Flows|Conventions|Anti-Patterns (DO NOT)|Gotchas & Failure Modes|Key Files Quick Reference|Agent Notes|Exploration Log|Compilation Log"
+
+# Section values, filled by take_section
+SEC_overview=""
+SEC_tech_stack=""
+SEC_entry_points=""
+SEC_key_patterns=""
+SEC_architecture=""
+SEC_conventions=""
+SEC_antipatterns=""
+SEC_quick_reference=""
+SEC_agent_notes=""
+SEC_purpose=""
+SEC_key_flows=""
+SEC_gotchas=""
+MARK_COMPLETE=false
 
 # Print usage
 print_usage() {
@@ -70,7 +52,11 @@ OPTIONS:
   --purpose <text>          Purpose & use cases (optional)
   --key-flows <text>        Key end-to-end flows (optional)
   --gotchas <text>          Gotchas & failure modes (optional)
-  --mark-complete           Mark deep-dive as complete
+  --<section>-file <path>   Read that section from a file instead, for example
+                            --overview-file notes.md. Use this for markdown.
+  --mark-complete           Mark deep-dive as complete. Fails while the
+                            overview, architecture, conventions, anti-patterns
+                            or quick reference is still a placeholder.
   -h, --help                Show this help message
 
 DESCRIPTION:
@@ -78,7 +64,8 @@ DESCRIPTION:
   structured deep-dive.local.md output format.
 
   Call this script after synthesis to update the deep-dive context
-  with merged findings.
+  with merged findings. Only the sections you pass are replaced; everything
+  else in the file is kept. An empty value also keeps the existing section.
 
 EXAMPLES:
   # Update overview section
@@ -90,6 +77,9 @@ EXAMPLES:
     --entry-points "src/index.ts, src/cli.ts" \
     --conventions "Use strict TypeScript, prefer const"
 
+  # Update a section from a file
+  compile-deep-dive.sh --key-flows-file .claude/agent-reports/key-flows.md
+
   # Mark as complete
   compile-deep-dive.sh --mark-complete
 
@@ -98,7 +88,79 @@ STATE FILE:
 HELP_EOF
 }
 
-MARK_COMPLETE=false
+# True when the text is only init/compile placeholder lines.
+is_placeholder() {
+  ! grep -qvxE '[[:space:]]*|_Pending (parallel )?exploration\.\.\._|_No (overview provided|conventions documented|anti-patterns documented) yet_|\| (Component \| Location \| Purpose|Task \| Look Here) \||\|[-| ]+\||(\| _pending_ )+\|' <<< "$1"
+}
+
+# The overview section holds "- **Tech Stack**: ..." style bullets, then a blank
+# line, then free text. Print its "bullets" or "text" part ($1) from $2.
+overview_part() {
+  awk -v part="$1" '
+    function is_bullet(l) { return l ~ /^- \*\*(Tech Stack|Entry Points|Key Patterns)\*\*:/ }
+    { L[++n] = $0 }
+    END {
+      cut = 0
+      if (is_bullet(L[1])) {
+        cut = n
+        for (i = 2; i <= n; i++)
+          if (L[i-1] ~ /^[[:space:]]*$/ && L[i] ~ /^[^[:space:]]/ && !is_bullet(L[i])) { cut = i - 1; break }
+      }
+      if (part == "bullets") { for (i = 1; i <= cut; i++) print L[i] }
+      else { for (i = cut + 1; i <= n; i++) print L[i] }
+    }
+  ' <(printf '%s\n' "$2")
+}
+
+# Print the bullets in $3 with the one labelled $1 set to $2. Later lines of a
+# value are indented so they stay part of their bullet when read back.
+set_bullet() {
+  awk -v label="$1" -v order="Tech Stack|Entry Points|Key Patterns" '
+    BEGIN { n = split(order, o, "|"); for (i = 1; i <= n; i++) if (o[i] == label) rank = i }
+    NR == FNR && FNR == 1 { V[++v] = "- **" label "**: " $0; next }
+    NR == FNR { V[++v] = ($0 == "") ? "" : "  " $0; next }
+    { L[++c] = $0 }
+    END {
+      for (i = 1; i <= c && !s; i++) if (index(L[i], "- **" label "**:") == 1) s = i
+      if (s) {
+        e = s + 1
+        for (i = e; i <= c; i++) {
+          if (L[i] ~ /^[[:space:]]*$/) continue
+          if (L[i] !~ /^[[:space:]]/) break
+          e = i + 1
+        }
+      } else {
+        for (i = 1; i <= c && !s; i++)
+          for (j = rank + 1; j <= n; j++) if (index(L[i], "- **" o[j] "**:") == 1) s = i
+        if (!s) s = c + 1
+        e = s
+      }
+      for (i = 1; i < s; i++) print L[i]
+      for (i = 1; i <= v; i++) print V[i]
+      for (i = e; i <= c; i++) print L[i]
+    }
+  ' <(printf '%s\n' "$2") <(printf '%s' "${3:+$3$'\n'}")
+}
+
+# Print $DOC with the phase fields updated. $2 is the new timestamp, or empty
+# to keep the old one (a bare --mark-complete generates no new content).
+set_phase() {
+  awk -v phase="$1" -v ts="$2" '
+    NR == 1 { front = 1; print; next }
+    front && $0 == "---" { front = 0; if (!seen) print "phase: \"" phase "\""; print; next }
+    front && ts != "" && /^generated:/ { print "generated: \"" ts "\""; next }
+    front && /^phase:/ { seen = 1; print "phase: \"" phase "\""; next }
+    front && /^  [a-z_]+:/ { key = $1 }
+    front && /^    status:/ {
+      print "    status: \"" ((key == "compilation:" && phase != "complete") ? "in_progress" : "complete") "\""
+      next
+    }
+    # Written by older versions of init; nothing ever counted them up.
+    front && /^    agents_(spawned|completed):/ { next }
+    !front && ts != "" && !dated && /^> Generated:/ { dated = 1; print "> Generated: " ts; next }
+    { print }
+  ' <(printf '%s\n' "$DOC")
+}
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -107,100 +169,11 @@ while [[ $# -gt 0 ]]; do
       print_usage
       exit 0
       ;;
-    --overview)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --overview requires an argument" >&2
-        exit 1
-      fi
-      OVERVIEW="$2"
-      shift 2
-      ;;
-    --tech-stack)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --tech-stack requires an argument" >&2
-        exit 1
-      fi
-      TECH_STACK="$2"
-      shift 2
-      ;;
-    --entry-points)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --entry-points requires an argument" >&2
-        exit 1
-      fi
-      ENTRY_POINTS="$2"
-      shift 2
-      ;;
-    --key-patterns)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --key-patterns requires an argument" >&2
-        exit 1
-      fi
-      KEY_PATTERNS="$2"
-      shift 2
-      ;;
-    --architecture)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --architecture requires an argument" >&2
-        exit 1
-      fi
-      ARCHITECTURE="$2"
-      shift 2
-      ;;
-    --conventions)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --conventions requires an argument" >&2
-        exit 1
-      fi
-      CONVENTIONS="$2"
-      shift 2
-      ;;
-    --antipatterns)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --antipatterns requires an argument" >&2
-        exit 1
-      fi
-      ANTIPATTERNS="$2"
-      shift 2
-      ;;
-    --quick-reference)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --quick-reference requires an argument" >&2
-        exit 1
-      fi
-      QUICK_REFERENCE="$2"
-      shift 2
-      ;;
-    --agent-notes)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --agent-notes requires an argument" >&2
-        exit 1
-      fi
-      AGENT_NOTES="$2"
-      shift 2
-      ;;
-    --purpose)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --purpose requires an argument" >&2
-        exit 1
-      fi
-      PURPOSE="$2"
-      shift 2
-      ;;
-    --key-flows)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --key-flows requires an argument" >&2
-        exit 1
-      fi
-      KEY_FLOWS="$2"
-      shift 2
-      ;;
-    --gotchas)
-      if [[ $# -lt 2 ]]; then
-        echo "Error: --gotchas requires an argument" >&2
-        exit 1
-      fi
-      GOTCHAS="$2"
+    --overview|--tech-stack|--entry-points|--key-patterns|--architecture|--conventions|\
+    --antipatterns|--quick-reference|--agent-notes|--purpose|--key-flows|--gotchas|\
+    --overview-file|--tech-stack-file|--entry-points-file|--key-patterns-file|--architecture-file|--conventions-file|\
+    --antipatterns-file|--quick-reference-file|--agent-notes-file|--purpose-file|--key-flows-file|--gotchas-file)
+      take_section "$@"
       shift 2
       ;;
     --mark-complete)
@@ -221,197 +194,78 @@ if [[ ! -f "$STATE_FILE" ]]; then
   echo "Run init-deep-dive.sh first to initialize deep-dive" >&2
   exit 1
 fi
+check_document "$STATE_FILE"
 
-# Get current timestamp
-TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DOC=$(cat "$STATE_FILE")
+ORIGINAL_DOC="$DOC"
 
-# Read current frontmatter values
-CURRENT_SCOPE=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$STATE_FILE" | grep '^scope:' | sed 's/scope: *//' | tr -d '"' || echo "full")
-CURRENT_FOCUS=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$STATE_FILE" | grep '^focus_path:' | sed 's/focus_path: *//' || echo "null")
-[[ -z "$CURRENT_FOCUS" ]] && CURRENT_FOCUS="null"
-if [[ "$CURRENT_FOCUS" == \"*\" ]]; then
-  CURRENT_FOCUS="${CURRENT_FOCUS#\"}"; CURRENT_FOCUS="${CURRENT_FOCUS%\"}"
-  CURRENT_FOCUS=$(unescape_yaml "$CURRENT_FOCUS")
+# Replace a section only when new content was given
+update_section() {
+  if [[ -n "$2" ]]; then DOC=$(set_section "$1" "$2"); fi
+}
+
+# The overview is built from four flags, so each one is merged on its own
+if [[ -n "$SEC_overview$SEC_tech_stack$SEC_entry_points$SEC_key_patterns" ]]; then
+  CURRENT=$(get_section "Repository Overview")
+  if is_placeholder "$CURRENT"; then CURRENT=""; fi
+  BULLETS=$(overview_part bullets "$CURRENT")
+  TEXT="${SEC_overview:-$(overview_part text "$CURRENT")}"
+  if [[ -n "$SEC_tech_stack" ]]; then BULLETS=$(set_bullet "Tech Stack" "$SEC_tech_stack" "$BULLETS"); fi
+  if [[ -n "$SEC_entry_points" ]]; then BULLETS=$(set_bullet "Entry Points" "$SEC_entry_points" "$BULLETS"); fi
+  if [[ -n "$SEC_key_patterns" ]]; then BULLETS=$(set_bullet "Key Patterns" "$SEC_key_patterns" "$BULLETS"); fi
+  # Leading whitespace would make the text read back as part of the last bullet
+  TEXT="${TEXT#"${TEXT%%[![:space:]]*}"}"
+  if [[ -n "$BULLETS" && -n "$TEXT" ]]; then BULLETS+=$'\n\n'; fi
+  update_section "Repository Overview" "$BULLETS$TEXT"
 fi
-# Re-escape on write the same way init-deep-dive.sh does (null stays bare).
-if [[ "$CURRENT_FOCUS" == "null" ]]; then FOCUS_YAML="null"; else FOCUS_YAML=$(escape_yaml "$CURRENT_FOCUS"); fi
-CURRENT_AGENT_COUNT=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$STATE_FILE" | grep '^agent_count:' | sed 's/agent_count: *//' || echo "5")
+update_section "Purpose & Use Cases" "$SEC_purpose"
+update_section "Architecture Map" "$SEC_architecture"
+update_section "Key Flows" "$SEC_key_flows"
+update_section "Conventions" "$SEC_conventions"
+update_section "Anti-Patterns (DO NOT)" "$SEC_antipatterns"
+update_section "Gotchas & Failure Modes" "$SEC_gotchas"
+update_section "Key Files Quick Reference" "$SEC_quick_reference"
+update_section "Agent Notes" "$SEC_agent_notes"
 
-# Create temp file for atomic update
-TEMP_FILE="${STATE_FILE}.tmp.$$"
+TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+PHASE="compilation"
 
-# Determine phase status
+# /orchestrate trusts a complete file instead of exploring, so a file that still
+# has placeholders must not get that phase.
 if [[ "$MARK_COMPLETE" == true ]]; then
   PHASE="complete"
-  EXPLORATION_STATUS="complete"
-  SYNTHESIS_STATUS="complete"
-  COMPILATION_STATUS="complete"
-else
-  PHASE="compilation"
-  EXPLORATION_STATUS="complete"
-  SYNTHESIS_STATUS="complete"
-  COMPILATION_STATUS="in_progress"
-fi
-
-# Generate the new state file
-cat > "$TEMP_FILE" << EOF
----
-generated: "$TIMESTAMP"
-scope: $CURRENT_SCOPE
-focus_path: $FOCUS_YAML
-expires_hint: "refresh when codebase significantly changes"
-phase: "$PHASE"
-agent_count: $CURRENT_AGENT_COUNT
-phases:
-  parallel_exploration:
-    status: "$EXPLORATION_STATUS"
-  synthesis:
-    status: "$SYNTHESIS_STATUS"
-  compilation:
-    status: "$COMPILATION_STATUS"
----
-
-# Deep-Dive Context
-
-> Generated: $TIMESTAMP
-> Scope: $CURRENT_SCOPE
-$(if [[ "$CURRENT_FOCUS" != "null" ]]; then echo "> Focus: $CURRENT_FOCUS"; fi)
-
-## Repository Overview
-EOF
-
-# Add overview content
-if [[ -n "$OVERVIEW" || -n "$TECH_STACK" || -n "$ENTRY_POINTS" || -n "$KEY_PATTERNS" ]]; then
-  if [[ -n "$TECH_STACK" ]]; then
-    echo "- **Tech Stack**: $TECH_STACK" >> "$TEMP_FILE"
+  MISSING=""
+  for SECTION in "Repository Overview" "Architecture Map" "Conventions" "Anti-Patterns (DO NOT)" "Key Files Quick Reference"; do
+    if is_placeholder "$(get_section "$SECTION")"; then MISSING+="  - $SECTION"$'\n'; fi
+  done
+  if [[ -n "$MISSING" ]]; then
+    echo "Error: --mark-complete refused; these sections have no content yet:" >&2
+    printf '%s' "$MISSING" >&2
+    echo "Nothing was written, including any sections passed on this call" >&2
+    exit 1
   fi
-  if [[ -n "$ENTRY_POINTS" ]]; then
-    echo "- **Entry Points**: $ENTRY_POINTS" >> "$TEMP_FILE"
+fi
+
+if [[ "$DOC" == "$ORIGINAL_DOC" ]]; then
+  if [[ "$MARK_COMPLETE" != true ]]; then
+    echo "Deep-Dive context unchanged: no new section content was given."
+    exit 0
   fi
-  if [[ -n "$KEY_PATTERNS" ]]; then
-    echo "- **Key Patterns**: $KEY_PATTERNS" >> "$TEMP_FILE"
+  DOC=$(set_phase "$PHASE" "")
+else
+  DOC=$(set_phase "$PHASE" "$TIMESTAMP")
+  if ! grep -qx '## Compilation Log' <<< "$DOC"; then
+    DOC+=$'\n\n---\n\n## Compilation Log'
   fi
-  if [[ -n "$OVERVIEW" ]]; then
-    echo "" >> "$TEMP_FILE"
-    echo "$OVERVIEW" >> "$TEMP_FILE"
+  DOC+=$'\n\n### Compiled\n'"- Timestamp: $TIMESTAMP"$'\n'"- Phase: $PHASE"
+  if [[ "$MARK_COMPLETE" == true ]]; then
+    DOC+=$'\n- Status: **COMPLETE** - Ready for use with /orchestrate --use-deep-dive'
   fi
-else
-  echo "_No overview provided yet_" >> "$TEMP_FILE"
 fi
 
-# Add purpose & use cases (optional; omitted when not synthesized)
-if [[ -n "$PURPOSE" ]]; then
-  cat >> "$TEMP_FILE" << 'EOF'
-
-## Purpose & Use Cases
-EOF
-  echo "$PURPOSE" >> "$TEMP_FILE"
-fi
-
-# Add architecture map
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Architecture Map
-EOF
-
-if [[ -n "$ARCHITECTURE" ]]; then
-  echo "$ARCHITECTURE" >> "$TEMP_FILE"
-else
-  cat >> "$TEMP_FILE" << 'EOF'
-| Component | Location | Purpose |
-|-----------|----------|---------|
-| _pending_ | _pending_ | _pending_ |
-EOF
-fi
-
-# Add key flows (optional; omitted when not synthesized)
-if [[ -n "$KEY_FLOWS" ]]; then
-  cat >> "$TEMP_FILE" << 'EOF'
-
-## Key Flows
-EOF
-  echo "$KEY_FLOWS" >> "$TEMP_FILE"
-fi
-
-# Add conventions
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Conventions
-EOF
-
-if [[ -n "$CONVENTIONS" ]]; then
-  echo "$CONVENTIONS" >> "$TEMP_FILE"
-else
-  echo "_No conventions documented yet_" >> "$TEMP_FILE"
-fi
-
-# Add anti-patterns
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Anti-Patterns (DO NOT)
-EOF
-
-if [[ -n "$ANTIPATTERNS" ]]; then
-  echo "$ANTIPATTERNS" >> "$TEMP_FILE"
-else
-  echo "_No anti-patterns documented yet_" >> "$TEMP_FILE"
-fi
-
-# Add gotchas & failure modes (optional; omitted when not synthesized)
-if [[ -n "$GOTCHAS" ]]; then
-  cat >> "$TEMP_FILE" << 'EOF'
-
-## Gotchas & Failure Modes
-EOF
-  echo "$GOTCHAS" >> "$TEMP_FILE"
-fi
-
-# Add quick reference
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Key Files Quick Reference
-EOF
-
-if [[ -n "$QUICK_REFERENCE" ]]; then
-  echo "$QUICK_REFERENCE" >> "$TEMP_FILE"
-else
-  cat >> "$TEMP_FILE" << 'EOF'
-| Task | Look Here |
-|------|-----------|
-| _pending_ | _pending_ |
-EOF
-fi
-
-# Add agent notes
-cat >> "$TEMP_FILE" << 'EOF'
-
-## Agent Notes
-EOF
-
-if [[ -n "$AGENT_NOTES" ]]; then
-  echo "$AGENT_NOTES" >> "$TEMP_FILE"
-else
-  echo "_No additional agent notes_" >> "$TEMP_FILE"
-fi
-
-# Add compilation log entry
-cat >> "$TEMP_FILE" << EOF
-
----
-
-## Compilation Log
-
-### Compiled
-- Timestamp: $TIMESTAMP
-- Phase: $PHASE
-EOF
-
-if [[ "$MARK_COMPLETE" == true ]]; then
-  echo "- Status: **COMPLETE** - Ready for use with /orchestrate --use-deep-dive" >> "$TEMP_FILE"
-fi
-
-# Atomically move temp file to final location
-mv "$TEMP_FILE" "$STATE_FILE"
+begin_write "$STATE_FILE"
+printf '%s\n' "$DOC" > "$TEMP_FILE"
+commit_write "$STATE_FILE"
 
 # Output status
 echo "Deep-Dive context compiled."

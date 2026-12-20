@@ -1,76 +1,43 @@
 # Using AgentsView Session-History Search
 
-A practical guide to the built-in AgentsView integration — letting read-only subagents search prior session history to leverage proven approaches and cross-verify current handling against precedent.
+With the `agentsview` CLI installed, Riko, Senku and Lawliet can search your past coding sessions to see how similar work was done before. The MCP server is part of Agent Flow, so there is nothing to register. Without the CLI, everything else works as usual.
 
-## What This Integration Is
+## Set up
 
-Agent Flow ships a built-in MCP integration for the `agentsview` CLI that lets Riko, Senku, and Lawliet search your prior Claude Code (and other supported agent) session history.
+1. Install the `agentsview` CLI, following that project's instructions, and make sure it is on your `PATH`.
+2. Reconnect with `/mcp`, or start a new Claude Code session.
 
-- **Riko** searches prior related sessions during exploration to surface how similar work was handled before.
-- **Senku** leverages proven past approaches when designing an implementation plan.
-- **Lawliet** cross-verifies current handling against precedent found in earlier sessions.
-- **Loid and Alphonse are intentionally excluded** — they are write/verify-only agents; session-history recall is out of scope for their responsibilities.
+The server starts the AgentsView archive on first use.
 
-Unlike `personal-kb`, this integration is a plugin-shipped `mcpServers` entry in `.claude-plugin/plugin.json` — there is no manual MCP server registration step. It only requires the `agentsview` CLI to be installed.
+## What agents can do with it
 
-## Prerequisites
-
-- Install the `agentsview` CLI.
-- The MCP server (`agentsview mcp`) reads through the local agentsview daemon, starting it automatically when needed — no separate daemon-start step is required.
-
-If `agentsview` is not installed, the integration degrades gracefully (see [Graceful Degradation](#graceful-degradation) below) — no error, no broken startup.
-
-## How It Works
-
-1. `.claude-plugin/plugin.json` (`mcpServers`) registers an `agentsview` server entry pointing at `scripts/start-agentsview-mcp.sh`.
-2. `start-agentsview-mcp.sh` is a guard wrapper: it exits 0 (no server) if `AGENT_FLOW_NO_AGENTSVIEW=1` is set or the `agentsview` binary is missing; otherwise it `exec`s `agentsview mcp`.
-3. `scripts/detect-agentsview-context.sh` runs during orchestration init and emits an `agentsview:` state block:
-   ```yaml
-   agentsview:
-     available: true
-     binary: "/path/to/agentsview"
-     archive_reachable: true
-   ```
-4. When `agentsview: available: true` is present in the state file, the orchestrator injects a one-line preamble into every `Agent(subagent_type="agent-flow:<Name>", ...)` dispatch for Riko, Senku, and Lawliet, telling them prior session history is searchable. See the `agentsview-usage` skill for query patterns.
-
-## The Five Tools
-
-All granted tools are accessed via the prefix `mcp__plugin_agent-flow_agentsview__*`:
+Five read-only tools are granted to Riko, Senku and Lawliet. Their names start with `mcp__plugin_agent-flow_agentsview__`:
 
 | Tool | Purpose |
 |---|---|
-| `search_sessions` | Find past sessions matching filters (project, agent, date, outcome) |
-| `list_sessions` | Browse recent sessions without a specific search term |
-| `get_session_overview` | Get metadata/signals for one known session |
-| `get_messages` | Read an exact (paginated) window of messages from a session |
-| `search_content` | Full-text/semantic search across message and tool content spanning all sessions |
+| `search_content` | Search messages and tool output in all sessions |
+| `search_sessions` | Find sessions by keyword, project and date |
+| `list_sessions` | Browse recent sessions |
+| `get_session_overview` | Decide whether one session is relevant |
+| `get_messages` | Read a few messages around a match |
 
-**Note**: `get_usage_summary` (token usage/cost accounting) is intentionally **not** granted to any persona — it is out of scope for session-history recall.
+Agents treat a past session as precedent, not as a rule, and report its ID with a short takeaway. The guidance is in `skills/agentsview-usage/SKILL.md`. The main session can use the server's other tools too, for example for token usage, which is why AgentsView replaces [`/analyze`](using-analyze.md).
 
-See `skills/agentsview-usage/SKILL.md` (in the repository) for the full query guide, tool decision table, and token hygiene rules.
+## Turn it off
 
-## Opt-Out
-
-Set `AGENT_FLOW_NO_AGENTSVIEW=1` before starting Claude Code (or for a specific run) to disable the integration entirely:
+Set `AGENT_FLOW_NO_AGENTSVIEW` to any non-empty value before you start Claude Code:
 
 ```bash
 AGENT_FLOW_NO_AGENTSVIEW=1 claude
 ```
 
-This disables **both**:
-- The detector (`detect-agentsview-context.sh` emits `available: false` with `reason: opt-out via AGENT_FLOW_NO_AGENTSVIEW`).
-- The MCP server (`start-agentsview-mcp.sh` exits 0 without starting `agentsview mcp`).
+## If the server shows as failed
 
-## Graceful Degradation
+When the CLI is missing or you opted out, the launcher ends without starting a server, and Claude Code lists `agentsview` as failed in `/mcp`. That is expected and affects nothing else. After installing the CLI, reconnect with `/mcp`.
 
-Every part of this integration is designed to degrade silently when `agentsview` is unavailable:
+At the start of each `/orchestrate` run, the state file records whether the CLI was found (`agentsview.available`). If it wasn't, agents aren't told about the tools.
 
-- `detect-agentsview-context.sh` always exits 0, emitting `agentsview: available: false` only when the binary is missing or you opted out. An unreachable archive just sets `archive_reachable: false` (the MCP server starts the daemon on demand).
-- `start-agentsview-mcp.sh` always exits 0 when the binary is missing or opted out — it never breaks Claude Code startup.
-- When `available: false`, the orchestrator simply skips injecting the AgentsView preamble; Riko/Senku/Lawliet proceed without session-history search, with no errors surfaced to the user.
+## Related documentation
 
-## Related Documentation
-
-- [Installation](../getting-started/installation.md) — plugin setup
-- `skills/agentsview-usage/SKILL.md` (in repository) — agent query guide
-- [Using Your Personal Knowledge Base](using-personal-kb.md) — sibling integration for cross-project personal notes/decisions
+- [Agents Reference](../reference/agents.md): tools per agent
+- [Using Code Retrieval](using-retrieval.md): search the code instead of past sessions

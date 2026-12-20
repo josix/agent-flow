@@ -2,29 +2,21 @@
   'use strict';
 
   // ── Prism integration ─────────────────────────────────────────────────
-  // Prism's autoloader fetches grammars asynchronously. If we wrap lines on
-  // DOMContentLoaded, an autoloader callback that lands later will overwrite
-  // <pre>.innerHTML and destroy the .line spans. Subscribe to Prism's per-
-  // element 'complete' hook so wrapping always runs AFTER Prism finishes
-  // (sync OR async), and let wrapPreLines be idempotent. Hook is registered
-  // synchronously here so it catches Prism's own DOMContentLoaded pass too.
+  // Prism's autoloader fetches grammars asynchronously and rewrites the code
+  // element when one arrives, which destroys the .line spans. So wrap lines in
+  // Prism's 'complete' hook, which runs after every pass. The hook is registered
+  // here, synchronously, to catch Prism's own DOMContentLoaded pass too.
   if (window.Prism && window.Prism.hooks && typeof window.Prism.hooks.add === 'function') {
     window.Prism.hooks.add('complete', function (env) {
       if (!env || !env.element || typeof env.element.closest !== 'function') return;
       var panel = env.element.closest('.translator__code, .translation-code');
-      if (panel) {
-        wrapPreLines(panel);
-        // After wrap, .line spans exist — wire scroll-sync if the parent translator is around
-        var translator = panel.closest('[data-translator]');
-        if (translator) {
-          var englishPanel = translator.querySelector('.translator__english, .translation-english');
-          if (englishPanel) attachScrollSync(panel, englishPanel);
-        }
-      }
+      if (!panel) return;
+      wrapPreLines(panel);
+      if (panel.repaintPin) panel.repaintPin();  // the new spans lost the pin
     });
   }
 
-  /* ── Translator dual-pane (Task 8) ──────────────────────────────────── */
+  /* ── Translator dual-pane ───────────────────────────────────────────── */
   function initTranslators() {
     var translators = document.querySelectorAll('[data-translator]');
     translators.forEach(function (translator) {
@@ -33,51 +25,105 @@
       var englishPanel = translator.querySelector('.translator__english, .translation-english');
       if (!toggle || !codePanel || !englishPanel) return;
 
-      // English visible by default (fixes the hide-by-default bug).
+      // The explanation is visible by default.
       toggle.textContent = toggle.dataset.hideLabel || 'Hide English';
 
-      // For language-classed code, the Prism 'complete' hook above wraps the
-      // panel after highlighting (handles autoloader's async grammar fetch).
-      // For unhighlighted code, wrap immediately so hover-anchors work right
-      // away. wrapPreLines is idempotent either way.
+      // Code with a language class is wrapped by the Prism hook above;
+      // anything else is wrapped now.
       var code = codePanel.querySelector('pre code');
       var hasLang = !!(code && code.className && /\blanguage-[\w-]+/.test(code.className));
       if (!hasLang || !window.Prism) {
         wrapPreLines(codePanel);
       }
 
-      // Anchor hover: English <li data-anchor="3-5"> highlights matching .line spans.
-      var anchorItems = englishPanel.querySelectorAll('[data-anchor]');
-      anchorItems.forEach(function (item) {
-        var range = parseRange(item.dataset.anchor);
-        item.addEventListener('mouseenter', function () { setHighlight(codePanel, range, true); });
-        item.addEventListener('focus',      function () { setHighlight(codePanel, range, true); });
-        item.addEventListener('mouseleave', function () { setHighlight(codePanel, range, false); });
-        item.addEventListener('blur',       function () { setHighlight(codePanel, range, false); });
-      });
-
-      attachReverseHover(codePanel, englishPanel);
-      attachPin(englishPanel, codePanel);
-      // Pre-highlight first bullet for discoverability
-      var firstAnchor = englishPanel.querySelector('[data-anchor]');
-      if (firstAnchor) {
-        firstAnchor.classList.add('is-highlighted');
-        // Don't pre-highlight code-side lines yet (they may not exist if Prism is async).
-        // Just mark the first bullet so the user sees the affordance.
-      }
-      attachScrollSync(codePanel, englishPanel);
+      linkPanels(codePanel, englishPanel);
 
       toggle.addEventListener('click', function () {
-        var hidden = englishPanel.hidden || englishPanel.style.display === 'none';
-        if (hidden) {
-          englishPanel.hidden = false;
-          englishPanel.style.display = '';
-          toggle.textContent = toggle.dataset.hideLabel || 'Hide English';
-        } else {
-          englishPanel.hidden = true;
-          toggle.textContent = toggle.dataset.showLabel || 'Show English';
-        }
+        englishPanel.hidden = !englishPanel.hidden;
+        toggle.textContent = englishPanel.hidden
+          ? (toggle.dataset.showLabel || 'Show English')
+          : (toggle.dataset.hideLabel || 'Hide English');
       });
+    });
+  }
+
+  // Hovering or focusing a bullet lights its code lines, hovering a code line
+  // lights its bullets, and clicking a bullet pins it. While a bullet is pinned,
+  // hovering changes nothing.
+  function linkPanels(codePanel, englishPanel) {
+    var bullets = englishPanel.querySelectorAll('li[data-anchor]');
+    var pinned = null;
+
+    // Light lines from..to, plus one bullet, or every bullet covering the lines.
+    function paint(from, to, bullet) {
+      codePanel.querySelectorAll('.line').forEach(function (line) {
+        var n = parseInt(line.dataset.line, 10);
+        line.classList.toggle('is-highlighted', n >= from && n <= to);
+      });
+      bullets.forEach(function (li) {
+        var range = parseRange(li.dataset.anchor);
+        var covers = range.from <= to && range.to >= from;
+        li.classList.toggle('is-highlighted', bullet ? li === bullet : covers);
+      });
+    }
+
+    function paintBullet(li) {
+      var range = parseRange(li.dataset.anchor);
+      paint(range.from, range.to, li);
+    }
+
+    function settle() {
+      if (pinned) paintBullet(pinned);
+      else paint(0, 0, null);
+    }
+
+    function togglePin(li) {
+      pinned = pinned === li ? null : li;
+      bullets.forEach(function (item) {
+        item.classList.toggle('is-pinned', item === pinned);
+        item.setAttribute('aria-pressed', String(item === pinned));
+      });
+      settle();
+    }
+
+    codePanel.repaintPin = function () { if (pinned) settle(); };
+
+    bullets.forEach(function (li) {
+      li.setAttribute('role', 'button');
+      li.setAttribute('tabindex', '0');
+      li.setAttribute('aria-pressed', 'false');
+
+      function preview() { if (!pinned) paintBullet(li); }
+      li.addEventListener('mouseenter', preview);
+      li.addEventListener('focus',      preview);
+      li.addEventListener('mouseleave', settle);
+      li.addEventListener('blur',       settle);
+    });
+    // Mark the first bullet at load, so readers see that bullets are interactive.
+    if (bullets.length) bullets[0].classList.add('is-highlighted');
+
+    codePanel.addEventListener('mouseover', function (e) {
+      var line = e.target.closest('.line');
+      if (!line || pinned) return;
+      var n = parseInt(line.dataset.line, 10);
+      paint(n, n, null);
+    });
+    codePanel.addEventListener('mouseleave', settle);
+
+    englishPanel.addEventListener('click', function (e) {
+      if (e.detail > 1) return;  // ignore double/triple clicks (text selection)
+      if (e.target.closest('a, button')) return;
+      var li = e.target.closest('li[data-anchor]');
+      if (li) togglePin(li);
+    });
+
+    englishPanel.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (e.target.closest('a, button')) return;
+      var li = e.target.closest('li[data-anchor]');
+      if (!li) return;
+      e.preventDefault();  // stop Space from scrolling the page
+      togglePin(li);
     });
   }
 
@@ -161,159 +207,32 @@
     return { from: from, to: to };
   }
 
-  function setHighlight(codePanel, range, on) {
-    var spans = codePanel.querySelectorAll('.line');
-    spans.forEach(function (span) {
-      var n = parseInt(span.dataset.line, 10);
-      if (n >= range.from && n <= range.to) {
-        if (on) span.classList.add('is-highlighted');
-        else     span.classList.remove('is-highlighted');
-      }
-    });
-  }
-
-  function clearAllHighlights(codePanel, englishPanel) {
-    var lines = codePanel.querySelectorAll('.line');
-    lines.forEach(function (s) { s.classList.remove('is-highlighted'); });
-    var items = englishPanel.querySelectorAll('[data-anchor]');
-    items.forEach(function (li) { li.classList.remove('is-highlighted'); });
-  }
-
-  function attachReverseHover(codePanel, englishPanel) {
-    if (codePanel.dataset.reverseHoverBound === '1') return;  // idempotent
-    codePanel.dataset.reverseHoverBound = '1';
-
-    codePanel.addEventListener('mouseover', function (e) {
-      var line = e.target && e.target.closest && e.target.closest('.line');
-      if (!line || !codePanel.contains(line)) return;
-      if (englishPanel.querySelector('.is-pinned')) return;  // pin wins
-      var n = parseInt(line.dataset.line, 10);
-      if (!n) return;
-      // Highlight matching <li>s
-      var items = englishPanel.querySelectorAll('[data-anchor]');
-      for (var i = 0; i < items.length; i++) {
-        var range = parseRange(items[i].dataset.anchor);
-        if (n >= range.from && n <= range.to) {
-          items[i].classList.add('is-highlighted');
-        } else {
-          items[i].classList.remove('is-highlighted');
-        }
-      }
-      // Also light just this single line on the code side
-      setHighlight(codePanel, { from: n, to: n }, true);
-    });
-
-    codePanel.addEventListener('mouseleave', function () {
-      if (englishPanel.querySelector('.is-pinned')) return;
-      clearAllHighlights(codePanel, englishPanel);
-    });
-  }
-
-  function attachPin(englishPanel, codePanel) {
-    if (englishPanel.dataset.pinBound === '1') return;
-    englishPanel.dataset.pinBound = '1';
-
-    // Make every clickable bullet keyboard-operable: button-like role,
-    // tabbable, and pin state announced via aria-pressed.
-    var bullets = englishPanel.querySelectorAll('li[data-anchor]');
-    bullets.forEach(function (li) {
-      li.setAttribute('role', 'button');
-      li.setAttribute('tabindex', '0');
-      li.setAttribute('aria-pressed', 'false');
-    });
-
-    function togglePin(li) {
-      var range = parseRange(li.dataset.anchor);
-      var currentlyPinned = englishPanel.querySelector('.is-pinned');
-      if (currentlyPinned === li) {
-        li.classList.remove('is-pinned', 'is-highlighted');
-        li.setAttribute('aria-pressed', 'false');
-        setHighlight(codePanel, range, false);
-        return;
-      }
-      if (currentlyPinned) {
-        var prevRange = parseRange(currentlyPinned.dataset.anchor);
-        currentlyPinned.classList.remove('is-pinned', 'is-highlighted');
-        currentlyPinned.setAttribute('aria-pressed', 'false');
-        setHighlight(codePanel, prevRange, false);
-      }
-      clearAllHighlights(codePanel, englishPanel);  // clear any hover state
-      li.classList.add('is-pinned', 'is-highlighted');
-      li.setAttribute('aria-pressed', 'true');
-      setHighlight(codePanel, range, true);
-    }
-
-    englishPanel.addEventListener('click', function (e) {
-      if (e.detail > 1) return;  // ignore double/triple clicks (text selection)
-      if (e.target.closest('a, button, .term-trigger')) return;
-      var li = e.target.closest('li[data-anchor]');
-      if (!li) return;  // click outside a bullet — preserve text selection freedom
-      togglePin(li);
-    });
-
-    englishPanel.addEventListener('keydown', function (e) {
-      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
-      var li = e.target && e.target.closest && e.target.closest('li[data-anchor]');
-      if (!li) return;
-      if (e.target.closest('a, button, .term-trigger')) return;
-      e.preventDefault();  // stop Space from scrolling the page
-      togglePin(li);
-    });
-  }
-
-  function attachScrollSync(codePanel, englishPanel) {
-    if (codePanel.dataset.scrollSyncBound === '1') return;
-    if (typeof IntersectionObserver === 'undefined') return;
-    var spans = codePanel.querySelectorAll('.line');
-    if (spans.length === 0) return;  // wrapPreLines hasn't run yet; will be called again later
-    codePanel.dataset.scrollSyncBound = '1';
-
-    var observer = new IntersectionObserver(function (entries) {
-      if (englishPanel.querySelector('.is-pinned')) return;
-      entries.forEach(function (entry) {
-        if (!entry.isIntersecting || entry.intersectionRatio < 0.5) return;
-        var n = parseInt(entry.target.dataset.line, 10);
-        if (!n) return;
-        var items = englishPanel.querySelectorAll('[data-anchor]');
-        items.forEach(function (li) {
-          var r = parseRange(li.dataset.anchor);
-          li.classList.toggle('is-highlighted', n >= r.from && n <= r.to);
-        });
-      });
-    }, { threshold: 0.5, root: codePanel });
-
-    spans.forEach(function (s) { observer.observe(s); });
-  }
-
-  /* ── Quiz primitive (Task 6) ─────────────────────────────────────────── */
+  /* ── Quiz primitive ──────────────────────────────────────────────────── */
   function initQuizzes() {
     var quizzes = document.querySelectorAll('[data-quiz]');
-    quizzes.forEach(function (container) {
+    quizzes.forEach(function (container, index) {
       var feedback = container.querySelector('.quiz-feedback');
-      if (feedback) {
-        feedback.setAttribute('aria-live', 'polite');
-      }
+      if (!feedback) return;
+      feedback.setAttribute('aria-live', 'polite');
+
+      // Radios with the same name form one group across the whole page, so two
+      // modules that both use "quiz-1" would clear each other's answers.
+      container.querySelectorAll('input[type="radio"]').forEach(function (input) {
+        input.name = 'quiz-group-' + index;
+      });
 
       container.addEventListener('change', function (e) {
-        var input = e.target;
-        if (!input || input.type !== 'radio') return;
-        var feedback = container.querySelector('.quiz-feedback');
-        if (!feedback) return;
-
-        var correct = String(container.dataset.correct);
-        var chosen  = String(input.value);
-
-        if (chosen === correct) {
-          var msg = container.dataset.feedbackCorrect || 'Correct!';
-          feedback.textContent = msg;
-          feedback.dataset.state = 'correct';
-        } else {
-          var key = 'feedbackIncorrect' + chosen;
-          var fallback = container.dataset.feedbackIncorrect || 'Not quite — try again.';
-          var msg = container.dataset[key] || fallback;
-          feedback.textContent = msg;
-          feedback.dataset.state = 'incorrect';
-        }
+        if (e.target.type !== 'radio') return;
+        var chosen = e.target.value;
+        var correct = chosen === container.getAttribute('data-correct');
+        // getAttribute, because dataset turns data-feedback-incorrect-b into
+        // feedbackIncorrectB and leaves data-feedback-incorrect-1 hyphenated.
+        feedback.textContent = correct
+          ? (container.getAttribute('data-feedback-correct') || 'Correct!')
+          : (container.getAttribute('data-feedback-incorrect-' + chosen)
+             || container.getAttribute('data-feedback-incorrect')
+             || 'Not quite — try again.');
+        feedback.dataset.state = correct ? 'correct' : 'incorrect';
       });
     });
   }
@@ -413,6 +332,9 @@
 
     zones.forEach(function (zone) {
       walkTextNodes(zone, function (node) {
+        // Mermaid needs its source untouched, and a button inside another control
+        // (including one made by an outer zone) breaks both.
+        if (node.parentElement.closest('.mermaid, a, button, label, .term-tooltip')) return;
         var text = node.nodeValue;
         if (!pattern.test(text)) return;
         pattern.lastIndex = 0;

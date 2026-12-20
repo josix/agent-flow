@@ -1,111 +1,105 @@
 #!/bin/bash
 
 # Agent Flow State Initialization Script
-# Creates state file for tracking orchestration progress
-# Following ralph-loop patterns for atomic file operations
+# Creates .claude/orchestration.local.md, the state file for one /orchestrate run.
 
 set -euo pipefail
 
-# Temp file cleanup trap
-TEMP_FILE=""
-cleanup() {
-  [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]] && rm -f "$TEMP_FILE"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/state-file.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_FILE=".claude/orchestration.local.md"
+STATE_WRITTEN=false
+
+# Move the existing state file aside. Nothing is deleted, so it can be restored.
+archive_state() {
+  [[ -e "$STATE_FILE" || -L "$STATE_FILE" ]] || return 0
+  local stamp dest n=1
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  dest=".claude/orchestration.$stamp.local.md"
+  while [[ -e "$dest" || -L "$dest" ]]; do
+    n=$((n + 1))
+    dest=".claude/orchestration.$stamp-$n.local.md"
+  done
+  if ! mv "$STATE_FILE" "$dest"; then
+    echo "Error: could not archive $STATE_FILE. It belongs to an earlier run: don't use its settings." >&2
+    return 1
+  fi
+  echo "Warning: $1; moved $STATE_FILE to $dest (move it back to resume that run)." >&2
+}
+
+# If init fails, a state file left by an earlier run must not be picked up as
+# this run's state: it may carry a Codex opt-in the user didn't give this time.
+on_exit() {
+  local rc=$?
+  cleanup
+  if [[ "$rc" -ne 0 && "$STATE_WRITTEN" == false ]]; then
+    archive_state "init failed, so the previous run's state was set aside" || true
+  fi
   return 0
 }
-trap cleanup EXIT
+trap on_exit EXIT
 
-# YAML escaping function to prevent injection
-escape_yaml() {
-  local s="$1"
-  # Collapse newlines to spaces (YAML scalar must stay on one line)
-  s="${s//$'\n'/ }"
-  # Replace backslashes first, then quotes
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  # Wrap in quotes for safety with special chars
-  echo "\"$s\""
-}
-
-# Parse arguments
-TASK_PARTS=()
-MAX_ITERATIONS=10
-USE_DEEP_DIVE=false
-ENABLE_CODEX=false
-VALID_LENSES="correctness security maintainability tests"
-REVIEW_PANEL="${AGENT_FLOW_REVIEW_PANEL:-correctness,security,maintainability,tests}"
-
-# Parse options and positional arguments
-while [[ $# -gt 0 ]]; do
-  case $1 in
-    -h|--help)
-      cat << 'HELP_EOF'
+print_usage() {
+  cat << 'HELP_EOF'
 Agent Flow - State Initialization
 
 USAGE:
-  init-orchestration.sh [TASK...] [OPTIONS]
+  init-orchestration.sh [OPTIONS] --task-stdin      (task text on stdin)
+  init-orchestration.sh [OPTIONS] [--] TASK...
 
-ARGUMENTS:
-  TASK...    Task description to orchestrate (can be multiple words without quotes)
+Options count only before the task. The same words inside the task are task text.
 
 OPTIONS:
-  --max-iterations <n>    Recorded in state for reference only; not enforced (default: 10)
+  --task-stdin            Read the task from stdin; use this for text a user typed,
+                          so the shell never interprets its quotes, backticks or $()
   --use-deep-dive         Use existing deep-dive context for accelerated exploration
   --codex                 Enable Codex co-review for this run (off by default; same as AGENT_FLOW_CODEX=1)
   --review-panel <list>   Review-panel lenses, comma-separated from: correctness, security,
                           maintainability, tests; or "none" for Lawliet-only review
                           (default: all four, or AGENT_FLOW_REVIEW_PANEL)
+  --workdir <abs>         Directory the run changes and verifies
+                          (default: git toplevel of the current directory, else the directory itself)
+  --max-iterations <n>    Ignored; accepted for one release
   -h, --help              Show this help message
-
-DESCRIPTION:
-  Initializes state tracking for a multi-agent orchestration session.
-  Creates .claude/orchestration.local.md with YAML frontmatter to track:
-  - Current phase (exploration, planning, implementation, review, verification, complete)
-  - Iteration count
-  - Gate results for each phase
-  - Deep-dive context availability
-  - Timestamps and logs
 
 EXAMPLES:
   init-orchestration.sh Add authentication feature
-  init-orchestration.sh --max-iterations 20 Fix the login bug
-  init-orchestration.sh Refactor the cache layer --max-iterations 5
-  init-orchestration.sh --use-deep-dive Add user profile page
-
-DEEP-DIVE INTEGRATION:
-  If a complete deep-dive context exists (.claude/deep-dive.local.md with phase=complete),
-  use --use-deep-dive to leverage it during exploration. This:
-  - Injects existing codebase context into Phase 1
-  - Allows Riko to perform targeted exploration instead of full discovery
-  - Speeds up orchestration for subsequent tasks
-
-  To generate deep-dive context, run: /deep-dive
+  init-orchestration.sh --use-deep-dive --review-panel none Add user profile page
 
 STATE FILE:
   .claude/orchestration.local.md
-
-MONITORING:
-  # View current state:
-  head -30 .claude/orchestration.local.md
-
-  # Check current phase:
-  grep '^current_phase:' .claude/orchestration.local.md
-
-  # Check deep-dive status:
-  grep 'deep_dive:' -A4 .claude/orchestration.local.md
+  A state file still marked active is moved to .claude/orchestration.<UTC stamp>.local.md first.
+  If init fails, any earlier state file is moved aside in the same way.
 HELP_EOF
+}
+
+# ---------------------------------------------------------------------------
+# Arguments: validate everything before touching any file
+# ---------------------------------------------------------------------------
+TASK=""
+TASK_STDIN=false
+USE_DEEP_DIVE=false
+ENABLE_CODEX=false
+WORKDIR=""
+VALID_LENSES="correctness security maintainability tests"
+REVIEW_PANEL="${AGENT_FLOW_REVIEW_PANEL:-correctness,security,maintainability,tests}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      print_usage
       exit 0
       ;;
+    --task-stdin)
+      TASK_STDIN=true
+      shift
+      ;;
     --max-iterations)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --max-iterations requires a number argument" >&2
-        exit 1
-      fi
-      if ! [[ "$2" =~ ^[0-9]+$ ]]; then
-        echo "Error: --max-iterations must be a positive integer, got: $2" >&2
-        exit 1
-      fi
-      MAX_ITERATIONS="$2"
-      shift 2
+      echo "Warning: --max-iterations is no longer used and was ignored" >&2
+      shift
+      # Only a number is the flag's value; anything else is the task
+      if [[ "${1:-}" =~ ^[0-9]+$ ]]; then shift; fi
       ;;
     --use-deep-dive)
       USE_DEEP_DIVE=true
@@ -116,146 +110,161 @@ HELP_EOF
       shift
       ;;
     --review-panel)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --review-panel requires a comma-separated lens list or \"none\"" >&2
-        exit 1
-      fi
+      [[ -n "${2:-}" ]] || fail "--review-panel requires a comma-separated lens list or \"none\""
       REVIEW_PANEL="$2"
       shift 2
       ;;
-    *)
-      # Non-option argument - collect all as task parts
-      TASK_PARTS+=("$1")
+    --workdir)
+      [[ -n "${2:-}" ]] || fail "--workdir requires an absolute path"
+      [[ "$2" == /* ]] || fail "--workdir must be an absolute path, got: $2"
+      [[ -d "$2" ]] || fail "--workdir is not a directory: $2"
+      WORKDIR="$2"
+      shift 2
+      ;;
+    --)
       shift
+      break
+      ;;
+    --*[[:space:]]*)
+      # A whole task passed as one quoted argument that happens to start with --
+      break
+      ;;
+    --*)
+      fail "unknown option: $1 (put -- before a task that starts with --)"
+      ;;
+    *)
+      break
       ;;
   esac
 done
 
-# Join all task parts with spaces
-TASK="${TASK_PARTS[*]:-}"
-
-# Validate task is non-empty
-if [[ -z "$TASK" ]]; then
-  echo "Error: No task description provided" >&2
-  echo "" >&2
-  echo "   Usage: init-orchestration.sh <task description>" >&2
-  echo "   Example: init-orchestration.sh Add user authentication" >&2
-  exit 1
+if [[ "$TASK_STDIN" == true ]]; then
+  [[ $# -eq 0 ]] || fail "--task-stdin can't be combined with task words: $*"
+  TASK=$(cat)
+else
+  TASK="$*"
 fi
 
-# Create .claude directory if it doesn't exist
-mkdir -p .claude
+if ! [[ "$TASK" =~ [^[:space:]] ]]; then
+  fail "no task description provided (pass it on stdin with --task-stdin, or as arguments)"
+fi
 
-# Get current timestamp in ISO 8601 format
-TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-# Check for existing deep-dive context
-DEEP_DIVE_AVAILABLE=false
-DEEP_DIVE_SCOPE=""
-DEEP_DIVE_GENERATED=""
-
-if [[ -f ".claude/deep-dive.local.md" ]]; then
-  DEEP_DIVE_PHASE=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' ".claude/deep-dive.local.md" | grep '^phase:' | sed 's/phase: *//' | tr -d '"' 2>/dev/null || echo "")
-  if [[ "$DEEP_DIVE_PHASE" == "complete" ]]; then
-    DEEP_DIVE_AVAILABLE=true
-    DEEP_DIVE_SCOPE=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' ".claude/deep-dive.local.md" | grep '^scope:' | sed 's/scope: *//' | tr -d '"' 2>/dev/null || echo "unknown")
-    DEEP_DIVE_GENERATED=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' ".claude/deep-dive.local.md" | grep '^generated:' | sed 's/generated: *//' | tr -d '"' 2>/dev/null || echo "unknown")
+# Flags inside the task stay text: enabling Codex because the prose mentions
+# --codex would be an opt-in the user never gave.
+for flag in --codex --use-deep-dive --review-panel --workdir --max-iterations; do
+  if [[ " $TASK " == *[[:space:]]"$flag"[[:space:]]* ]]; then
+    echo "Note: $flag inside the task was treated as task text; options count only before the task." >&2
   fi
-fi
+done
 
-# Determine if we should use deep-dive context
-USING_DEEP_DIVE=false
-if [[ "$USE_DEEP_DIVE" == true && "$DEEP_DIVE_AVAILABLE" == true ]]; then
-  USING_DEEP_DIVE=true
-elif [[ "$USE_DEEP_DIVE" == true && "$DEEP_DIVE_AVAILABLE" == false ]]; then
-  echo "Warning: --use-deep-dive specified but no complete deep-dive context found" >&2
-  echo "         Run /deep-dive first to generate context" >&2
-fi
-
-# Check for graphify knowledge graph via shared helper
-SCRIPT_DIR_ORCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-"$SCRIPT_DIR_ORCH/ensure-gitignore.sh" >/dev/null 2>&1 || true
-GRAPH_YAML=$("$SCRIPT_DIR_ORCH/detect-graph-context.sh" 2>/dev/null || echo "graph:
-  available: false
-  path: \"\"
-  generated: \"\"
-  nodes: 0
-  edges: 0
-  communities: 0")
-
-# Parse values from YAML output for use in log messages
-GRAPH_AVAILABLE=$(echo "$GRAPH_YAML" | grep '  available:' | sed 's/.*available: *//')
-GRAPH_NODES=$(echo "$GRAPH_YAML" | grep '  nodes:' | sed 's/.*nodes: *//')
-GRAPH_EDGES=$(echo "$GRAPH_YAML" | grep '  edges:' | sed 's/.*edges: *//')
-GRAPH_COMMUNITIES=$(echo "$GRAPH_YAML" | grep '  communities:' | sed 's/.*communities: *//')
-
-# Check for personal knowledge base via shared helper
-PERSONAL_KB_YAML=$("$SCRIPT_DIR_ORCH/detect-personal-kb.sh" 2>/dev/null || echo "personal_kb:
-  available: false
-  path: \"\"
-  graph_path: \"\"
-  generated: \"\"
-  nodes: 0
-  edges: 0
-  communities: 0")
-
-# Parse personal KB values for use in log messages
-PERSONAL_KB_AVAILABLE=$(echo "$PERSONAL_KB_YAML" | grep '  available:' | sed 's/.*available: *//')
-PERSONAL_KB_PATH_VAL=$(echo "$PERSONAL_KB_YAML" | grep '  path:' | sed 's/.*path: *//' | tr -d '"')
-PERSONAL_KB_NODES=$(echo "$PERSONAL_KB_YAML" | grep '  nodes:' | sed 's/.*nodes: *//')
-PERSONAL_KB_EDGES=$(echo "$PERSONAL_KB_YAML" | grep '  edges:' | sed 's/.*edges: *//')
-PERSONAL_KB_COMMUNITIES=$(echo "$PERSONAL_KB_YAML" | grep '  communities:' | sed 's/.*communities: *//')
-
-# Validate the review panel into a YAML flow list (bash 3.2-safe, no arrays needed)
+# Validate the review panel into a YAML flow list
 PANEL_LIST=""
 if [[ "$REVIEW_PANEL" != "none" ]]; then
-  for lens in $(printf '%s' "$REVIEW_PANEL" | tr ',' ' '); do
+  set -f
+  for lens in ${REVIEW_PANEL//,/ }; do
     case " $VALID_LENSES " in
       *" $lens "*) ;;
-      *) echo "Error: unknown review-panel lens '$lens' (valid: $VALID_LENSES, or none)" >&2; exit 1 ;;
+      *) fail "unknown review-panel lens '$lens' (valid: $VALID_LENSES, or none)" ;;
     esac
     case ", $PANEL_LIST, " in
       *", $lens, "*) ;;
       *) PANEL_LIST="${PANEL_LIST:+$PANEL_LIST, }$lens" ;;
     esac
   done
+  set +f
+  [[ -n "$PANEL_LIST" ]] || fail "the review panel is empty; use \"none\" to turn it off"
 fi
 
-# Check for Codex CLI via shared helper (off unless --codex or AGENT_FLOW_CODEX=1)
-if [[ "$ENABLE_CODEX" == true ]]; then
-  export AGENT_FLOW_CODEX=1
+if [[ -z "$WORKDIR" ]]; then
+  WORKDIR=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  [[ -n "$WORKDIR" ]] || WORKDIR="$PWD"
 fi
-CODEX_YAML=$("$SCRIPT_DIR_ORCH/detect-codex-context.sh" 2>/dev/null || echo "codex:
+WORKDIR=$(cd "$WORKDIR" && pwd -P) || fail "can't enter the working directory"
+# The path is later placed in shell commands and prompts
+if [[ "$WORKDIR" =~ [[:cntrl:]] ]]; then
+  fail "the working directory path contains control characters"
+fi
+
+if [[ -n "${AGENT_FLOW_PERSONAL_KB_PATH:-}" ]]; then
+  echo "Note: AGENT_FLOW_PERSONAL_KB_PATH is no longer used; agent-flow dropped its personal-KB integration." >&2
+fi
+
+# ---------------------------------------------------------------------------
+# Set an unfinished run aside, then gather context
+# ---------------------------------------------------------------------------
+mkdir -p .claude
+
+if [[ -f "$STATE_FILE" && "$(fm_value "$STATE_FILE" active)" == "true" ]]; then
+  archive_state "an earlier orchestration was still active"
+fi
+
+TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+DEEP_DIVE_FILE=".claude/deep-dive.local.md"
+if [[ -f "$DEEP_DIVE_FILE" && "$(fm_value "$DEEP_DIVE_FILE" phase)" == "complete" ]]; then
+  # A project can ship its own deep-dive file. These values are printed for Claude
+  # to read, so show them only in the form init-deep-dive.sh writes.
+  DEEP_DIVE_SCOPE=$(fm_value "$DEEP_DIVE_FILE" scope)
+  [[ "$DEEP_DIVE_SCOPE" =~ ^(full|focused)$ ]] || DEEP_DIVE_SCOPE="unknown"
+  DEEP_DIVE_GENERATED=$(fm_value "$DEEP_DIVE_FILE" generated)
+  [[ "$DEEP_DIVE_GENERATED" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || DEEP_DIVE_GENERATED="unknown"
+  DEEP_DIVE_INFO="scope: $DEEP_DIVE_SCOPE, generated: $DEEP_DIVE_GENERATED"
+  if [[ "$USE_DEEP_DIVE" == true ]]; then
+    DEEP_DIVE_LINE="Using ($DEEP_DIVE_INFO)"
+  else
+    DEEP_DIVE_LINE="Available but not requested ($DEEP_DIVE_INFO; use --use-deep-dive)"
+  fi
+else
+  DEEP_DIVE_LINE="Not available"
+  if [[ "$USE_DEEP_DIVE" == true ]]; then
+    echo "Warning: --use-deep-dive specified but no complete deep-dive context found; run /deep-dive first" >&2
+  fi
+fi
+
+"$SCRIPT_DIR/ensure-gitignore.sh" >/dev/null 2>&1 || true
+
+# Codex is off unless --codex or AGENT_FLOW_CODEX=1. The typed flag is passed as such,
+# because the variable can also come from the project's settings.
+CODEX_FLAG=""
+if [[ "$ENABLE_CODEX" == true ]]; then CODEX_FLAG="--requested"; fi
+CODEX_YAML=$("$SCRIPT_DIR/detect-codex-context.sh" ${CODEX_FLAG:+"$CODEX_FLAG"} 2>/dev/null) || CODEX_YAML='codex:
   available: false
-  binary: \"\"
-  auth_present: false")
+  reason: "detection failed"'
+AGENTSVIEW_YAML=$("$SCRIPT_DIR/detect-agentsview-context.sh" 2>/dev/null) || AGENTSVIEW_YAML='agentsview:
+  available: false'
 
-# Parse Codex values for use in log messages
-CODEX_AVAILABLE=$(echo "$CODEX_YAML" | grep '  available:' | sed 's/.*available: *//')
+if [[ -n "$PANEL_LIST" ]]; then
+  PANEL_LINE="$PANEL_LIST (standard and thorough profiles; findings cross-examined, majority adoption)"
+else
+  PANEL_LINE="none (Lawliet-only review)"
+fi
+if [[ "$CODEX_YAML" == *"available: true"* ]]; then
+  CODEX_LINE="Enabled for this run"
+else
+  CODEX_LINE="Off ($(printf '%s\n' "$CODEX_YAML" | sed -n 's/^  reason: "\(.*\)"$/\1/p'))"
+fi
+if [[ "$AGENTSVIEW_YAML" == *"available: true"* ]]; then
+  AGENTSVIEW_LINE="Available (session history via the agentsview MCP tools)"
+else
+  AGENTSVIEW_LINE="Not available"
+fi
 
-# Check for agentsview CLI via shared helper
-AGENTSVIEW_YAML=$("$SCRIPT_DIR_ORCH/detect-agentsview-context.sh" 2>/dev/null || echo "agentsview:
-  available: false
-  binary: \"\"
-  archive_reachable: false")
+TASK_YAML=$(yaml_quote "$TASK")
+WORKDIR_YAML=$(yaml_quote "$WORKDIR")
 
-# Parse agentsview values for use in log messages
-AGENTSVIEW_AVAILABLE=$(echo "$AGENTSVIEW_YAML" | grep '  available:' | sed 's/.*available: *//')
-
-# Create state file with YAML frontmatter (using atomic temp file + mv pattern)
-STATE_FILE=".claude/orchestration.local.md"
-TEMP_FILE="${STATE_FILE}.tmp.$$"  # Set before use so trap can clean up
+# ---------------------------------------------------------------------------
+# Write the state file
+# ---------------------------------------------------------------------------
+begin_write "$STATE_FILE"
 
 cat > "$TEMP_FILE" << EOF
 ---
 active: true
 current_phase: "exploration"
-iteration: 1
-max_iterations: $MAX_ITERATIONS
-codex_divergence_rounds: 0
 started_at: "$TIMESTAMP"
-task: $(escape_yaml "$TASK")
-# task_complexity = task-classification tier (NOT complexipy code/cognitive complexity)
+workdir: $WORKDIR_YAML
+task: $TASK_YAML
+# task_complexity = task-classification tier (not a code-complexity score)
 task_complexity: "unclassified"
 report_requested: false
 intent:
@@ -264,13 +273,6 @@ intent:
   actions: ""
   constraints: ""
   assumptions: ""
-deep_dive:
-  available: $DEEP_DIVE_AVAILABLE
-  using: $USING_DEEP_DIVE
-  scope: "$DEEP_DIVE_SCOPE"
-  generated: "$DEEP_DIVE_GENERATED"
-$GRAPH_YAML
-$PERSONAL_KB_YAML
 $CODEX_YAML
 review_panel: [$PANEL_LIST]
 $AGENTSVIEW_YAML
@@ -291,127 +293,34 @@ gates:
 ## Orchestration Log
 
 ### Session Started
-- Task: $(escape_yaml "$TASK")
-- Max Iterations: $MAX_ITERATIONS
+- Task: $TASK_YAML
+- Workdir: $WORKDIR
 - Started: $TIMESTAMP
-$(if [[ "$USING_DEEP_DIVE" == true ]]; then echo "- Deep-Dive Context: Using (scope: $DEEP_DIVE_SCOPE, generated: $DEEP_DIVE_GENERATED)"; elif [[ "$DEEP_DIVE_AVAILABLE" == true ]]; then echo "- Deep-Dive Context: Available but not requested (use --use-deep-dive)"; else echo "- Deep-Dive Context: Not available"; fi)
-$(if [[ "$GRAPH_AVAILABLE" == true ]]; then echo "- Graph: Available at graphify-out/ ($GRAPH_NODES nodes, $GRAPH_EDGES edges, $GRAPH_COMMUNITIES communities)"; else echo "- Graph: Not available (run /graphify to build)"; fi)
-$(if [[ "$PERSONAL_KB_AVAILABLE" == true ]]; then echo "- Personal KB: Available at $PERSONAL_KB_PATH_VAL ($PERSONAL_KB_NODES nodes, $PERSONAL_KB_EDGES edges, $PERSONAL_KB_COMMUNITIES communities)"; else echo "- Personal KB: Not configured (set AGENT_FLOW_PERSONAL_KB_PATH to enable)"; fi)
-$(if [[ -n "$PANEL_LIST" ]]; then echo "- Review panel: $PANEL_LIST (standard/thorough profiles; findings cross-examined, majority adoption)"; else echo "- Review panel: none (Lawliet-only review)"; fi)
-$(if [[ "$CODEX_AVAILABLE" == true ]]; then echo "- Codex co-review: Enabled for this run"; else echo "- Codex co-review: Off (enable with --codex or AGENT_FLOW_CODEX=1; needs codex + 'codex login')"; fi)
-$(if [[ "$AGENTSVIEW_AVAILABLE" == true ]]; then echo "- AgentsView: Available (search prior session history via agentsview MCP)"; else echo "- AgentsView: Not available (install agentsview to enable session-history search)"; fi)
+- Deep-Dive Context: $DEEP_DIVE_LINE
+- Review panel: $PANEL_LINE
+- Codex co-review: $CODEX_LINE
+- AgentsView: $AGENTSVIEW_LINE
 
 ---
 
 EOF
 
-# Atomically move temp file to final location
-mv "$TEMP_FILE" "$STATE_FILE"
+commit_write "$STATE_FILE"
+STATE_WRITTEN=true
 
-# Output initialization message
 cat << EOF
 Agent Flow initialized.
 
-Task: $TASK
-Max Iterations: $MAX_ITERATIONS
-State File: $STATE_FILE
-EOF
+State file: $(pwd -P)/$STATE_FILE
+Workdir: $WORKDIR
+Deep-dive context: $DEEP_DIVE_LINE
+Review panel: $PANEL_LINE
+Codex co-review: $CODEX_LINE
+AgentsView: $AGENTSVIEW_LINE
 
-if [[ "$USING_DEEP_DIVE" == true ]]; then
-  cat << EOF
-Deep-Dive: ENABLED (scope: $DEEP_DIVE_SCOPE, generated: $DEEP_DIVE_GENERATED)
-  - Phase 1 (Exploration) will use existing deep-dive context
-  - Riko will perform targeted exploration only
-EOF
-elif [[ "$DEEP_DIVE_AVAILABLE" == true ]]; then
-  cat << EOF
-Deep-Dive: Available but not requested
-  - Use --use-deep-dive to leverage existing context
-  - Context scope: $DEEP_DIVE_SCOPE, generated: $DEEP_DIVE_GENERATED
-EOF
-else
-  cat << EOF
-Deep-Dive: Not available
-  - Run /deep-dive first to generate comprehensive context
-EOF
-fi
-
-if [[ "$GRAPH_AVAILABLE" == true ]]; then
-  cat << EOF
-Graph: Available at graphify-out/ ($GRAPH_NODES nodes, $GRAPH_EDGES edges, $GRAPH_COMMUNITIES communities)
-  - Riko/Senku/Lawliet can query via MCP graphify tools
-  - See the graphify-usage skill for query patterns and tool selection
-EOF
-else
-  cat << EOF
-Graph: Not available
-  - Run /graphify to build knowledge graph from codebase
-EOF
-fi
-
-if [[ "$PERSONAL_KB_AVAILABLE" == true ]]; then
-  cat << EOF
-Personal KB: Available at $PERSONAL_KB_PATH_VAL ($PERSONAL_KB_NODES nodes, $PERSONAL_KB_EDGES edges, $PERSONAL_KB_COMMUNITIES communities)
-  - Riko/Senku/Lawliet can query via mcp__personal-kb__* tools
-  - See the personal-kb-usage skill for cross-project recall query patterns
-EOF
-else
-  cat << EOF
-Personal KB: Not configured
-  - Set AGENT_FLOW_PERSONAL_KB_PATH in your shell profile to enable
-  - See docs/guides/using-personal-kb.md for setup instructions
-EOF
-fi
-
-if [[ -n "$PANEL_LIST" ]]; then
-  cat << EOF
-Review panel: $PANEL_LIST
-  - Standard/thorough runs add these lenses to Lawliet; each ERROR/WARNING is
-    cross-examined by the reviewers who did not raise it and fixed only on a majority
-  - Change with --review-panel <list|none> or AGENT_FLOW_REVIEW_PANEL
-EOF
-else
-  echo "Review panel: none (Lawliet-only review)"
-fi
-
-if [[ "$CODEX_AVAILABLE" == true ]]; then
-  cat << EOF
-Codex co-review: Enabled for this run
-  - Phase 4 runs Codex alongside Lawliet; with a panel, its findings are put to the panel vote
-  - See docs/guides/using-codex-review.md for details
-EOF
-else
-  cat << EOF
-Codex co-review: Off
-  - Off by default; enable with --codex or AGENT_FLOW_CODEX=1 (needs codex + 'codex login')
-  - See docs/guides/using-codex-review.md for setup instructions
-EOF
-fi
-
-if [[ "$AGENTSVIEW_AVAILABLE" == true ]]; then
-  cat << EOF
-AgentsView session-history search: Available
-  - Riko/Senku/Lawliet can search prior related sessions via mcp__plugin_agent-flow_agentsview__* tools
-  - See docs/guides/using-agentsview.md for query patterns
-EOF
-else
-  cat << EOF
-AgentsView session-history search: Not available
-  - Install agentsview to enable prior-session search
-  - See docs/guides/using-agentsview.md for setup instructions
-EOF
-fi
-
-cat << EOF
-
-Current Phase: exploration
-Iteration: 1/$MAX_ITERATIONS
-
+Current phase: exploration
 Phases: exploration -> planning -> implementation -> review -> verification -> complete
 
-IMPORTANT: The orchestrator must output:
-  <orchestration-complete>TASK VERIFIED</orchestration-complete>
-when all verification gates pass. Do NOT output this until verification succeeds.
+Output <orchestration-complete>TASK VERIFIED</orchestration-complete> only after every
+verification gate has passed; it tells the user the work was checked.
 EOF
-
-exit 0

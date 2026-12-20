@@ -1,143 +1,58 @@
 # Adding Skills
 
-A guide to extending Agent Flow with custom skills.
+A skill is knowledge that Claude loads when a task calls for it. Use one for guidance that several tasks share. Put a rule that a certain agent must always follow in that agent's file instead, because a skill that isn't loaded can't bind anyone.
 
-## What is a Skill?
-
-A skill is a domain expertise module that provides behavioral patterns and best practices. Skills are referenced by agents to guide their behavior in specific domains.
-
-**Skills are NOT:**
-- Code libraries
-- Executable modules
-- Configuration files
-
-**Skills ARE:**
-- Documentation of expertise
-- Behavioral guidelines
-- Decision frameworks
-- Reference materials
-
-## Skill Structure
+## 1. Create the directory
 
 ```
-skills/
-└── your-skill/
-    ├── SKILL.md              # Main documentation
-    ├── references/           # Detailed reference materials
-    │   ├── topic-a.md
-    │   └── topic-b.md
-    └── examples/             # Worked examples
-        └── scenarios.md
+skills/api-design/
+├── SKILL.md         # always loaded with the skill: rules and decision tables
+├── references/      # optional: details, read only when needed
+└── examples/        # optional
 ```
 
-## Step-by-Step Guide
-
-### Step 1: Define the Domain
-
-Clearly articulate:
-1. What domain does this skill cover?
-2. What decisions does it help with?
-3. What behaviors does it encode?
-
-**Example - API Design Skill:**
-- **Domain**: REST API design patterns
-- **Decisions**: Endpoint naming, response formats, error handling
-- **Behaviors**: Consistent API structure, proper HTTP methods
-
-### Step 2: Identify Owner and Consumers
-
-| Role | Definition |
-|------|------------|
-| Owner | Agent responsible for maintaining and embodying the skill |
-| Consumer | Agent that references the skill for guidance |
-
-**Example:**
-- **Owner**: Senku (Planner) - designs APIs
-- **Consumers**: Loid (Executor), Lawliet (Reviewer)
-
-### Step 3: Write SKILL.md
-
-Create `skills/api-design/SKILL.md`:
-
-````markdown
+```markdown
 ---
 name: api-design
 user-invocable: false
-description: This skill should be used when designing REST APIs, defining endpoints, or handling API errors.
+description: Conventions for this project's REST API. Use when adding or changing an endpoint or an error response.
 ---
 
 # API Design
 
-## Overview
-When to apply this skill and the key principles.
-
-## Endpoint Naming
 | Rule | Good | Bad |
-|------|------|-----|
-| Use nouns | /users | /getUsers |
+|---|---|---|
+| Name resources with nouns | `/users` | `/getUsers` |
 
-## Resources
-- [references/...](references/...) - Detailed reference
-- [examples/...](examples/...) - Worked examples
+Error responses: [errors](references/errors.md)
+```
 
-## Related Skills
-- [other-skill](../other-skill/SKILL.md) - How they relate
-````
+- **Description.** It is what Claude reads to decide whether to load the skill. Name the situations, and keep it narrow: a skill that loads too often costs context in unrelated sessions.
+- **`user-invocable: false`** hides the skill from the slash menu. Claude can still load it.
+- **Length.** Keep `SKILL.md` to what is needed every time. Move anything that only one branch needs to `references/`.
+- **Links.** Use paths relative to the file. The validator checks that they exist.
+- **One source.** Link to an existing skill or reference instead of repeating it.
 
-Most bundled skills set `user-invocable: false` to stay out of the slash menu. Put branch-only detail in `references/`, which agents read on demand, and keep `SKILL.md` to the rules and decision tables. Add worked examples under `examples/`.
+## 2. Say when it is read
 
-### Step 4: Register the Skill
+A reference is read only if something points to it. Start it with who reads it and when, for example "Read by `/orchestrate` before every relaunch", and add the pointer in the command or skill.
 
-1. Add a row to the registry table and update the Visual Mapping diagram in `skills/skill-agent-mapping/SKILL.md`:
-   ```markdown
-   | api-design | Senku | Loid, Lawliet | REST API design patterns |
-   ```
-2. Reference the skill in the owning and consuming agents' frontmatter:
-   ```yaml
-   skills: agent-behavior-constraints, api-design
-   ```
+Preload a skill with `skills:` in an agent file only if every dispatch of that agent needs it.
 
-## Best Practices
+## 3. Register and check
 
-### DO
-
-- **Keep focused** - One domain per skill
-- **Be prescriptive** - Clear guidance, not just information
-- **Include examples** - Show, don't just tell
-- **Provide checklists** - Quick reference for decisions
-- **Cross-reference** - Link to related skills
-
-### DON'T
-
-- **Don't be too broad** - "software development" is not a skill
-- **Don't just describe** - Provide actionable guidance
-- **Don't skip examples** - Abstract rules are hard to apply
-- **Don't duplicate** - Reference existing skills instead
-- **Don't forget versioning** - Skills evolve
-
-## Testing Your Skill
-
-### Verify Integration
+1. Add the name to `EXPECTED_SKILLS` in `scripts/validate-plugin.sh`.
+2. Add a row to the [Skills Reference](../reference/skills.md).
+3. Run the checks:
 
 ```bash
-bash scripts/validate-plugin.sh     # new skills must be added to EXPECTED_SKILLS in that script
+bash scripts/validate-plugin.sh
 claude plugin validate --strict .
 ```
 
-Then confirm the owner and consumer agents reference the skill and that the guidance is applied.
+Then try a task that should load the skill, and one that shouldn't.
 
-### Quality Checklist
+## Related documentation
 
-- [ ] SKILL.md has complete frontmatter
-- [ ] Overview explains when to use
-- [ ] Key concepts are documented
-- [ ] Quick reference is practical
-- [ ] References provide depth
-- [ ] Examples show real scenarios
-- [ ] Registry is updated
-
-## Related Documentation
-
-- [Skills Reference](../reference/skills.md) - Existing skill specifications
-- [Adding Agents](adding-agents.md) - Creating agents that use skills
-- [Architecture Overview](../architecture/overview.md) - System design
+- [Skills Reference](../reference/skills.md)
+- [Adding Agents](adding-agents.md)

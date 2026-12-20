@@ -2,35 +2,15 @@
 
 # Agent Flow - Deep Dive State Initialization Script
 # Creates state file for tracking deep-dive exploration progress
-# Following ralph-loop patterns for atomic file operations
 
 set -euo pipefail
 
-# Temp file cleanup trap
-TEMP_FILE=""
-cleanup() {
-  [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]] && rm -f "$TEMP_FILE"
-  return 0
-}
+source "$(dirname "${BASH_SOURCE[0]}")/lib/state-file.sh"
 trap cleanup EXIT
-
-# YAML escaping function to prevent injection
-escape_yaml() {
-  local s="$1"
-  # Collapse newlines to spaces (YAML scalar must stay on one line)
-  s="${s//$'\n'/ }"
-  # Replace backslashes first, then quotes
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  # Wrap in quotes for safety with special chars
-  echo "\"$s\""
-}
 
 # Default values
 SCOPE="full"
 FOCUS_PATH=""
-REFRESH=false
-AGENT_COUNT=5
 
 # Print usage
 print_usage() {
@@ -43,8 +23,8 @@ USAGE:
 OPTIONS:
   --scope <scope>       Scope of exploration: full (default) or focused
   --focus-path <path>   Path to focus exploration on (requires --scope=focused)
-  --refresh             Refresh existing deep-dive context
-  --agent-count <n>     Number of parallel agents to spawn (default: 5)
+  --refresh             Ignored; every run starts over and archives the old file
+  --agent-count <n>     Ignored; accepted for one release
   -h, --help            Show this help message
 
 DESCRIPTION:
@@ -55,18 +35,15 @@ DESCRIPTION:
   - Phase progress
   - Agent findings
 
+  An existing file is always archived first, to
+  .claude/deep-dive.local.md.bak.<timestamp>.
+
 EXAMPLES:
   # Full codebase exploration
   init-deep-dive.sh
 
   # Focused exploration on a specific path
   init-deep-dive.sh --scope focused --focus-path src/auth
-
-  # Refresh existing context
-  init-deep-dive.sh --refresh
-
-  # Custom agent count for large codebases
-  init-deep-dive.sh --agent-count 8
 
 STATE FILE:
   .claude/deep-dive.local.md
@@ -108,20 +85,13 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --refresh)
-      REFRESH=true
+      echo "Warning: --refresh is no longer needed and was ignored; every run starts over" >&2
       shift
       ;;
     --agent-count)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --agent-count requires a number argument" >&2
-        exit 1
-      fi
-      if ! [[ "$2" =~ ^[0-9]+$ ]]; then
-        echo "Error: --agent-count must be a positive integer, got: $2" >&2
-        exit 1
-      fi
-      AGENT_COUNT="$2"
-      shift 2
+      echo "Warning: --agent-count is no longer used and was ignored" >&2
+      shift
+      if [[ "${1:-}" =~ ^[0-9]+$ ]]; then shift; fi
       ;;
     *)
       echo "Error: Unknown option: $1" >&2
@@ -148,38 +118,41 @@ TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # State file location
 STATE_FILE=".claude/deep-dive.local.md"
-TEMP_FILE="${STATE_FILE}.tmp.$$"
 
-# Check if refreshing and file exists
-if [[ "$REFRESH" == true && -f "$STATE_FILE" ]]; then
-  echo "Refreshing deep-dive context..."
-  # Archive old file with timestamp
-  ARCHIVE_FILE=".claude/deep-dive.local.md.bak.$(date +%Y%m%d%H%M%S)"
+# Archive any existing file: it may hold findings that took many agents to
+# collect. Never reuse an archive name: two runs can start in the same second,
+# and cp would write through a link planted there.
+ARCHIVE_FILE=""
+if [[ -f "$STATE_FILE" ]]; then
+  ARCHIVE_BASE="${STATE_FILE}.bak.$(date +%Y%m%d%H%M%S)"
+  ARCHIVE_FILE="$ARCHIVE_BASE"
+  SUFFIX=2
+  while [[ -e "$ARCHIVE_FILE" || -L "$ARCHIVE_FILE" ]]; do
+    ARCHIVE_FILE="${ARCHIVE_BASE}-${SUFFIX}"
+    SUFFIX=$((SUFFIX + 1))
+  done
   cp "$STATE_FILE" "$ARCHIVE_FILE"
   echo "Previous context archived to: $ARCHIVE_FILE"
 fi
 
-# Format focus path for YAML
 if [[ -n "$FOCUS_PATH" ]]; then
-  FOCUS_PATH_YAML=$(escape_yaml "$FOCUS_PATH")
+  FOCUS_PATH_YAML=$(yaml_quote "$FOCUS_PATH")
 else
   FOCUS_PATH_YAML="null"
 fi
+# The body shows the path on one line, where a line break could add a heading
+FOCUS_PATH="${FOCUS_PATH//[[:cntrl:]]/ }"
 
-# Create state file with YAML frontmatter
+begin_write "$STATE_FILE"
 cat > "$TEMP_FILE" << EOF
 ---
 generated: "$TIMESTAMP"
 scope: $SCOPE
 focus_path: $FOCUS_PATH_YAML
-expires_hint: "refresh when codebase significantly changes"
 phase: "initializing"
-agent_count: $AGENT_COUNT
 phases:
   parallel_exploration:
     status: "pending"
-    agents_spawned: 0
-    agents_completed: 0
   synthesis:
     status: "pending"
   compilation:
@@ -212,7 +185,7 @@ _Pending exploration..._
 | _pending_ | _pending_ |
 
 ## Agent Notes
-_Findings from parallel exploration agents will be merged here..._
+_No additional agent notes_
 
 ---
 
@@ -222,13 +195,11 @@ _Findings from parallel exploration agents will be merged here..._
 - Timestamp: $TIMESTAMP
 - Scope: $SCOPE
 $(if [[ -n "$FOCUS_PATH" ]]; then echo "- Focus Path: $FOCUS_PATH"; fi)
-- Parallel Agents: $AGENT_COUNT
-$(if [[ "$REFRESH" == true ]]; then echo "- Mode: Refresh (previous context archived)"; fi)
+$(if [[ -n "$ARCHIVE_FILE" ]]; then echo "- Previous Context: $ARCHIVE_FILE"; fi)
 
 EOF
 
-# Atomically move temp file to final location
-mv "$TEMP_FILE" "$STATE_FILE"
+commit_write "$STATE_FILE"
 
 # Output initialization message
 cat << EOF
@@ -236,15 +207,9 @@ Deep-Dive initialized.
 
 Scope: $SCOPE
 $(if [[ -n "$FOCUS_PATH" ]]; then echo "Focus Path: $FOCUS_PATH"; fi)
-Agent Count: $AGENT_COUNT
 State File: $STATE_FILE
 
-Phases:
-  1. parallel_exploration (pending) - Fire $AGENT_COUNT Riko agents
-  2. synthesis (pending) - Senku merges findings
-  3. compilation (pending) - Generate final output
-
-Next Step: Run deep-dive command to begin parallel exploration.
+The sections are placeholders until compile-deep-dive.sh fills them.
 EOF
 
 exit 0

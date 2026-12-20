@@ -3,6 +3,7 @@
 .claude/codex/
 .claude/agent-reports/
 .claude/.verify-completion-pass
+.claude/agent-flow-diff/
 .agentic-retrieval/
 .mcp.json.bak
 *.bak
@@ -15,7 +16,11 @@ site/
 uv.lock
 
 explain-out/
-.claude/observability/**
+# At any depth: the analyzer writes relative to its working directory
+**/.claude/observability/
+
+# claude plugin eval output
+evals/results/
 
 __pycache__/
 *.pyc

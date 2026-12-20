@@ -6,25 +6,8 @@
 
 set -euo pipefail
 
-# Temp file cleanup trap
-TEMP_FILE=""
-cleanup() {
-  [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]] && rm -f "$TEMP_FILE"
-  return 0
-}
+source "$(dirname "${BASH_SOURCE[0]}")/lib/state-file.sh"
 trap cleanup EXIT
-
-# YAML escaping function to prevent injection
-escape_yaml() {
-  local s="$1"
-  # Collapse newlines to spaces (YAML scalar must stay on one line)
-  s="${s//$'\n'/ }"
-  # Replace backslashes first, then quotes
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  # Wrap in quotes for safety with special chars
-  echo "\"$s\""
-}
 
 # Default values
 SCOPE="research"
@@ -126,11 +109,11 @@ REPORT_PATH=".claude/research-${SLUG}-${STAMP}.local.md"
 # Create .claude directory if it doesn't exist
 mkdir -p .claude
 
-# Collision guard: if the path already exists, append a numeric suffix
-if [[ -f "$REPORT_PATH" ]]; then
+# Never reuse a name: an earlier report, or a link, may be there
+if [[ -e "$REPORT_PATH" || -L "$REPORT_PATH" ]]; then
   SUFFIX=2
-  while [[ -f ".claude/research-${SLUG}-${STAMP}-${SUFFIX}.local.md" ]]; do
-    ((SUFFIX++))
+  while [[ -e ".claude/research-${SLUG}-${STAMP}-${SUFFIX}.local.md" || -L ".claude/research-${SLUG}-${STAMP}-${SUFFIX}.local.md" ]]; do
+    SUFFIX=$((SUFFIX + 1))
   done
   REPORT_PATH=".claude/research-${SLUG}-${STAMP}-${SUFFIX}.local.md"
 fi
@@ -138,14 +121,11 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 "$SCRIPT_DIR/ensure-gitignore.sh" >/dev/null 2>&1 || true
 
-# Escape goal for YAML
-GOAL_YAML=$(escape_yaml "$GOAL")
+GOAL_YAML=$(yaml_quote "$GOAL")
+# The body shows the goal on one line, where a line break could add a heading
+GOAL_BODY="${GOAL//[[:cntrl:]]/ }"
 
-# Sanitize newlines/carriage returns for markdown body usage
-GOAL_BODY="${GOAL//$'\r'/ }"
-GOAL_BODY="${GOAL_BODY//$'\n'/ }"
-
-TEMP_FILE="${REPORT_PATH}.tmp.$$"
+begin_write "$REPORT_PATH"
 
 cat > "$TEMP_FILE" << EOF
 ---
@@ -181,7 +161,6 @@ _pending..._
 _pending..._
 EOF
 
-# Atomically move temp file to final location
-mv "$TEMP_FILE" "$REPORT_PATH"
+commit_write "$REPORT_PATH"
 
 echo "$REPORT_PATH"

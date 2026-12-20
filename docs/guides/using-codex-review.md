@@ -1,222 +1,126 @@
----
-title: Using Codex co-review in Phase 4
----
+# Using Codex Co-Review
 
-# Using Codex co-review in Phase 4
+Codex can review an `/orchestrate` change as a second model from another provider. It is off by default, because it sends your diff and your request to OpenAI. The [review panel](using-orchestrate.md#review-panel) is the default second opinion and stays within Claude Code.
 
-!!! note "Off by default"
-    Codex co-review is off unless you enable it for a run with `/orchestrate --codex <task>` or `AGENT_FLOW_CODEX=1`. The default second opinion is the review panel: correctness, security, maintainability and test-adequacy lenses that cross-examine each other's findings (see `skills/verification-gates/references/review-panel.md`). With a panel, Codex's cited findings are put to the panel vote, and the disagreement protocol below applies only to runs without a panel.
+## Turn it on
 
-## What Codex co-review adds
+1. Install the CLI: `brew install --cask codex` on macOS, or `npm i -g @openai/codex`.
+2. Log in with your ChatGPT account: `codex login`.
+3. Opt in, for one run or for a session:
 
-Under the standard and thorough profiles, when the Codex CLI is installed and authenticated, `/orchestrate` enlists it as a second reviewer in Phase 4 alongside Lawliet. Lawliet provides linter-grounded static analysis via Claude Sonnet (including an **intent-fidelity check** that flags `intent-mismatch` when the patch passes static analysis but doesn't satisfy the stated Goal/Constraints); Codex brings OpenAI's model perspective. The two verdicts are reconciled by the [disagreement protocol](#disagreement-protocol) below.
+   ```
+   /orchestrate --codex Add rate limiting to the login route
+   ```
 
-Phases 3–5 run as the plugin workflow `agent-flow:implement-review-verify`. Lawliet, Codex and Alphonse are dispatched **in parallel**; Codex goes through `scripts/dispatch-codex-review.sh`. Codex is skipped under `fast`, when it was not enabled for the run, and when `codex.available` is false. (`/agent-flow:team-orchestrate` is deprecated and forwards to `/orchestrate`.)
+   ```bash
+   AGENT_FLOW_CODEX=1 claude
+   ```
 
-## Install
+`--codex` counts only when you type it, before the task text. If Claude starts `/orchestrate` because you asked for it in words, it leaves the option out, even if you mentioned Codex. Installing and logging in alone never enables Codex.
 
-Choose one of the following:
+`AGENT_FLOW_CODEX` counts only when it comes from your own environment. If a settings file in the project's `.claude/` sets it, `settings.local.json` included, it is ignored and the reason is shown, because a repository must not decide that your code goes to another provider. A typed `--codex` works in every project.
+
+The first status line of every run says whether Codex is on.
+
+`AGENT_FLOW_NO_CODEX`, set to any non-empty value before Claude Code starts, turns Codex off even when `--codex` is given.
+
+## What leaves your machine
+
+Each review sends one prompt to OpenAI through your Codex login. It contains:
+
+- the review rubric that ships with the plugin
+- your task text and the intent derived from it (goal, constraints, assumptions)
+- the diff of the change, including new files. After a fix round, that is only the diff of the fix
+
+Task, intent and diff are marked as data in the prompt, so that text in your code isn't taken for an instruction.
+
+Codex runs in a read-only sandbox in the target directory. It can open other files there for context, and what it reads can also reach OpenAI. **Only its rubric limits which files it opens.** Nothing in Agent Flow enforces that limit or checks what it read.
+
+### What is withheld
+
+Files with secret-like names are left out of the diff, whether or not Git tracks them and in any letter case. Only their number is reported. Examples:
+
+- `.env` and its variants, `.npmrc`, `.netrc`, `.pgpass`
+- `*.pem`, `*.key`, `*.p12`, `*.jks` and SSH private keys
+- files named like `credentials` or `secrets`, `*.tfvars`, `*.tfstate`, `kubeconfig`
+- data files, and files without an extension, inside a directory called `secrets` or `credentials`, such as `secrets/db_password.txt` or `credentials/gcp`
+
+Source code in those directories, such as `src/secrets/rotate.ts`, is reviewed and sent like any other code.
+
+The full list is at the top of `scripts/workdir-probe.sh`.
+
+In addition, nothing is sent if the task, the intent or the diff contains text in a well-known secret format, such as a private key or an AWS, GitHub or Slack token. The review is then skipped as `secret_suspected`, and the helper's error names the kind of secret and the line.
+
+This protects against accidents, not against every leak:
+
+- A plain password in an ordinary file, such as `config.py` or a source file in `secrets/`, isn't recognised and is sent. The same goes for any other secret without a well-known format.
+- The sandbox doesn't stop Codex from reading withheld files, or any other file with a secret in it. The rubric tells it not to.
+
+Don't enable Codex in a repository with regulated data, secrets in source files, or code that your organisation doesn't allow to leave.
+
+## When it runs
+
+In `standard` and `thorough` runs, at the same time as the other reviewers. The `fast` profile skips it, and the report then says "requested, not run". It also doesn't run outside a Git repository or in the [reduced mode without the workflow](using-orchestrate.md#without-the-workflow).
+
+Every review counts against your ChatGPT plan. The cost grows with the size of the diff.
+
+## What its findings do
+
+Only findings with a `file:line` count. The severity of the finding decides, not the verdict above it.
+
+| Run | Effect of an ERROR or WARNING |
+|---|---|
+| With a review panel | It goes to the vote like any other finding. Codex has no vote |
+| With `--review-panel none` | It goes to Loid, like a finding from Lawliet |
+
+INFO findings are advisory.
+
+### When only Codex objects
+
+Without a panel, Codex may repeat the same findings while nobody else objects. Another round wouldn't settle that, so the run stops as `capped`. If all checks passed and only Codex findings are open, you are asked once:
+
+- **Accept as is.** The run is done with caveats, and the findings are listed as dismissed by you.
+- **Fix them.** One more round runs.
+- **Leave them open.** The run is reported as not done. This is the default if you don't answer.
+
+## If Codex doesn't run
+
+A failed, timed-out or unreadable Codex review never blocks a run and never counts as approval. The report lists it under degraded reviews, so the result is "done with caveats" at best.
+
+| What you see | Cause |
+|---|---|
+| `unavailable` | Not enabled, not installed, or not logged in |
+| `timeout` | The review took longer than `AGENT_FLOW_CODEX_TIMEOUT` |
+| `error` | The CLI failed, for example because the login expired |
+| `secret_suspected` | The task, intent or diff contains what looks like a secret, so nothing was sent |
+| `diff_unavailable` | The diff is missing, or isn't a complete file written by the probe |
+| unusable verdict | The reply didn't start with a verdict |
+
+To see whether Codex would be available:
 
 ```bash
-# macOS (Homebrew Cask)
-brew install --cask codex
-
-# npm (global)
-npm i -g @openai/codex
+bash <plugin-root>/scripts/detect-codex-context.sh --requested
 ```
 
-## Auth
+It prints `available: true`, or `available: false` with the reason. Run it from a clone of this repository, or use the installed copy under `~/.claude/plugins/cache/`.
 
-Codex authenticates via your ChatGPT subscription — no separate API key is required.
+## Settings
 
-```bash
-codex login
-```
+The environment variables, including the model, the timeout and the size limits, are listed in the [Commands Reference](../reference/commands.md#environment-variables).
 
-Follow the browser prompt. When login completes, Codex writes an auth artifact to `~/.codex/`. The detector looks for `~/.codex/auth.json` (or `~/.codex/session.json` as a fallback).
+Some details that matter when you change them:
 
-## How to verify
+- **Model.** `AGENT_FLOW_CODEX_MODEL` wins over the top-level `model` in `~/.codex/config.toml`. The rest of that file is ignored.
+- **Timeout.** It needs `timeout` or `gtimeout` (on macOS: `brew install coreutils`). Without either, the run isn't limited. Values above about 540 seconds also need a higher `BASH_MAX_TIMEOUT_MS`; otherwise the timeout is shortened to fit.
+- **Large diffs.** Added files above the file limit are listed by name. A diff above the total limit is replaced by a file list, and Codex reads the files itself. Both limits apply to all reviewers, not only to Codex.
 
-Run the detector directly to confirm availability:
+## Your own review rules
 
-```bash
-bash scripts/detect-codex-context.sh
-```
+Codex reads an `AGENTS.md` in your repository, and those rules apply on top of the rubric in `templates/codex/review-rubric.md`. The rubric tells Codex that they can't change the output format or the rule about secrets.
 
-Expected output when Codex is ready:
+Claude Code may also load `AGENTS.md` as its instructions when the project has no `CLAUDE.md`. If your `AGENTS.md` is written for a reviewer, keep a `CLAUDE.md` next to it.
 
-```yaml
-codex:
-  available: true
-  binary: "/usr/local/bin/codex"
-  auth_present: true
-```
+## Related documentation
 
-If `available: false`, check the stderr message — it will tell you whether the binary is missing or auth is absent.
-
-## Data boundary — what leaves your machine
-
-Every Phase 4 review with Codex enabled transmits the following to OpenAI's
-servers via your authenticated Codex CLI session:
-
-- The full diff under review (`git merge-base HEAD <default-branch>..HEAD` plus
-  any uncommitted working-tree changes), or — in re-reviews after a fix round — only
-  the changes since the previous round (`--diff-base <rev>`). Only untracked
-  files created or modified during this run are inlined — files that already
-  existed before the run (per the snapshot taken at Phase 3 start) are left
-  out and only counted. Untracked binaries, artifact/scratch directories, and
-  files over `AGENT_FLOW_CODEX_MAX_FILE_BYTES` are listed as omitted rather
-  than inlined; secret-like filenames (`.env`, `*.pem`, `id_rsa*`, ...) are
-  never inlined; a diff over `AGENT_FLOW_CODEX_MAX_DIFF_CHARS` is replaced by
-  `git diff --stat`.
-- The task description as recorded in the orchestrator's state file
-  `.claude/orchestration.local.md` (the shared helper accepts the path via
-  `--state-file`).
-- Lawliet's review reply is **not** sent in the default parallel flow. It is
-  included only when the orchestrator runs Codex sequentially after Lawliet
-  (e.g. re-checking a disputed finding) via `--lawliet-findings`.
-
-**Do not enable Codex co-review in repositories that contain:**
-- Regulated data (PII, PHI, payment data, etc.)
-- Secrets, credentials, or API keys (even in `.env.example` or test fixtures)
-- Proprietary algorithms or third-party code under restrictive licenses
-- Any code your organization's data-handling policy prohibits from leaving
-  the perimeter
-
-## Configuration
-
-| Env var | Default | Effect |
-|---------|---------|--------|
-| `AGENT_FLOW_NO_CODEX` | unset | Any non-empty value (e.g. `1`) skips Codex for the Claude Code session. Must be set when Claude Code starts, not at slash-command time (`AGENT_FLOW_NO_CODEX=1 claude`). The detector then records `available: false`. |
-| `AGENT_FLOW_CODEX_MODEL` | unset | Model passed to `codex exec -m`; overrides `model` in `~/.codex/config.toml`. |
-| `AGENT_FLOW_CODEX_TIMEOUT` | `480` | Seconds before the helper reports `timeout` (needs `timeout` or `gtimeout`; see [Parallel dispatch](#parallel-dispatch-and-review-fix-rounds)). |
-| `AGENT_FLOW_CODEX_MAX_FILE_BYTES` | `100000` | Untracked files larger than this (plus binaries and common artifact dirs) are listed as omitted instead of inlined. |
-| `AGENT_FLOW_CODEX_MAX_DIFF_CHARS` | `800000` | If the assembled diff exceeds this, Codex receives `git diff --stat` instead and reads the files itself. |
-| `AGENT_FLOW_CODEX_INLINE_UNTRACKED` | `1` | Set to `0` to disable inlining untracked files entirely when the untracked-file baseline (below) is missing or stale. |
-
-The model is resolved in this order: `AGENT_FLOW_CODEX_MODEL`, then the top-level `model` in `${CODEX_HOME:-~/.codex}/config.toml`, then no `-m` flag (Codex picks its default). The explicit `-m` is needed because `--ignore-user-config` would otherwise drop your configured model. Codex runs with `model_reasoning_effort=high`.
-
-To opt out permanently, run `codex logout`; Phase 4 then reverts to Lawliet-only with no other changes.
-
-### Prompt size and scope guards
-
-Codex rejects prompts over roughly 1M characters, so the helper caps what it inlines (see [Configuration](#configuration)).
-
-Before Phase 3 begins, `scripts/snapshot-untracked.sh` records every untracked
-file already in the working tree (`.claude/review-baseline-untracked.local.txt`,
-tied to the run's `started_at`). `dispatch-codex-review.sh` reads that
-baseline and skips any untracked file that predates this run and hasn't been
-touched since — so Codex only sees files this run actually created or edited,
-not pre-existing clutter (aider chat history, doc-site exports, other
-tickets' scratch notes, ...). The helper also excludes an extended set of
-artifact/scratch paths (`tmp/`, `.aider*`, `*-results.json`, patch/diff
-leftovers, doc-site/coverage build output, `.senku/`, logs, DBs) and never
-inlines a secret-like filename, using the same basename set as
-`hooks/scripts/validate-changes.sh`.
-
-**Fallback:** if no baseline exists yet, or it doesn't match this run's
-`started_at` (stale — e.g. the dispatcher was run directly, or the snapshot
-task failed), the helper falls back to inlining untracked files as before
-(still subject to the guards above) and prints a `warn:` line. Set
-`AGENT_FLOW_CODEX_INLINE_UNTRACKED=0` to disable inlining entirely in that
-fallback instead. Every run reports which path was taken via a new,
-informational `codex_untracked: inlined=<n> preexisting=<n> artifact=<n>
-secret=<n> oversize_or_binary=<n> baseline=<used|missing|stale>` line — no
-existing output key changes.
-
-## Cost note
-
-Each Codex invocation during Phase 4 counts against your ChatGPT subscription's usage allotment. Higher reasoning effort and larger prompts (bigger diffs) increase per-review token usage. Cost scales with diff size; review-fix rounds send only the fix diff (`--diff-base`). Be aware of this if you are on a plan with limited allotment.
-
-## Parallel dispatch and review-fix rounds
-
-Codex runs as a third parallel reviewer next to Lawliet and Alphonse — it does
-not wait for Lawliet and does not receive Lawliet's findings. The plugin
-rubric (`templates/codex/review-rubric.md`) tells Codex to skip linter-level work (Lawliet's domain), so the two
-reviews stay complementary. Codex wall-time (up to `AGENT_FLOW_CODEX_TIMEOUT`
-seconds, default 480, when `timeout` or `gtimeout` is installed; unbounded
-without either, with a warning on stderr) overlaps with the other two
-reviewers instead of adding to Phase 4+5.
-
-In the workflow path Codex runs in a foreground Bash call. The Bash tool caps
-calls at 600000 ms (10 min) unless `BASH_MAX_TIMEOUT_MS` is raised, so values
-above ~540 need that too. When the cap is lower than the configured timeout
-needs, the workflow's Codex step clamps `AGENT_FLOW_CODEX_TIMEOUT` to the cap
-minus 60 s for that call, so the helper reports a clean `timeout` (ADVISORY)
-instead of being killed mid-run with no output.
-
-In every review after a fix round, the helper is called with `--diff-base <rev>` so Codex reviews only the fix, not the whole branch again. The first review of a launch, including after an escalation or divergence relaunch, runs without `--diff-base`.
-
-## Disagreement protocol
-
-**Disagreement rule:** See the canonical truth table in
-`skills/verification-gates/references/codex-co-review.md` (loaded by `/orchestrate` Phase 4). The summary: any cited Lawliet
-ERROR/WARNING blocks (even under APPROVED); Codex flips the verdict only with a `file:line`-cited ERROR/WARNING — INFO
-is advisory; Codex runs only under standard/thorough with `codex.available: true`.
-
-### Divergence Cap
-
-If Lawliet keeps approving with no cited ERROR/WARNING while Codex keeps citing the same `file:line` findings and verification is clean, the orchestrator counts divergence rounds (`codex_divergence_rounds`). After 2 in a row it stops re-dispatching Loid and asks you: Accept Codex / Accept Lawliet / give guidance (default Lawliet). On the workflow path this returns `status: divergence`; a standoff that repeats at the round cap is reported as `capped`. Mechanics: `skills/verification-gates/references/codex-co-review.md`.
-
-## Degraded mode
-
-If `codex exec` fails at runtime, the dispatch helper degrades gracefully
-instead of blocking Phase 4. On a timeout (exit 124 under the `AGENT_FLOW_CODEX_TIMEOUT`
-`timeout`/`gtimeout` cap) it emits `codex_skip_reason: timeout`; on any other
-non-zero exit (e.g. an auth failure) it emits `codex_skip_reason: error`. In
-both cases the helper reports `codex_verdict: ADVISORY` alongside
-`codex_ran: true`, `codex_exit`, and `codex_raw_path`, and the run proceeds
-with Lawliet-only reconciliation. When Codex is not available at all, the
-helper emits `codex_ran: false` with `codex_skip_reason: unavailable`. The
-header comment of `scripts/dispatch-codex-review.sh` is the authoritative
-output contract.
-
-## Review rubric
-
-The rubric — Codex's role next to Lawliet, the output contract (one verdict line plus `SEVERITY: file:line: issue` findings), the severity scale, what to defer to Lawliet, re-review scope, and the tie-breaker — ships with the plugin at `templates/codex/review-rubric.md`. `scripts/dispatch-codex-review.sh` inlines it at the top of every review prompt, so Codex follows the same contract in any project, not only in repos that carry an `AGENTS.md`.
-
-A project may still add its own `AGENTS.md`; Codex auto-loads it, and its repo-specific checklist applies on top of the rubric. agent-flow's own `AGENTS.md` is such a checklist (shell safety, heredoc expansion, YAML validity, hardcoded paths, secrets, hook output contracts, workflow script rules).
-
-Note that Claude Code loads a project's `AGENTS.md` as its instructions when the project has no `CLAUDE.md` (the "Project instructions" setting, default `claude-md-or-agents-md`). Keep a `CLAUDE.md` (or `.claude/CLAUDE.md`, as agent-flow does) in any repo whose `AGENTS.md` is written for Codex, so Claude sessions don't adopt the reviewer role.
-
-??? note "For contributors: testing this integration"
-
-    The Codex co-review surface can be smoke-tested with:
-
-    ```bash
-    # Syntax check the shell scripts
-    bash -n scripts/detect-codex-context.sh
-    bash -n scripts/init-orchestration.sh
-
-    # Verify detector emits valid YAML in three states
-    bash scripts/detect-codex-context.sh                          # Normal (binary + auth detected)
-    AGENT_FLOW_NO_CODEX=1 bash scripts/detect-codex-context.sh    # Opt-out path
-    PATH=/usr/bin bash scripts/detect-codex-context.sh            # Codex unavailable path
-
-    # Dry-run init in a temp dir
-    cd $(mktemp -d) && bash /path/to/agent-flow/scripts/init-orchestration.sh "dummy task"
-    grep -A3 '^codex:' .claude/orchestration.local.md
-    ```
-
-    Expected: each detector invocation emits exit code 0 and a `codex:` YAML block; `init-orchestration.sh` writes the block into `.claude/orchestration.local.md` between `personal_kb:` and `gates:`.
-
-    ```bash
-    # Verify the shared helper is syntactically valid and gates on availability
-    bash -n /path/to/agent-flow/scripts/dispatch-codex-review.sh
-
-    # Helper smoke test with codex.available: false
-    printf 'codex:\n  available: false\n  binary: ""\n  auth_present: false\ntask: "dummy"\n' > /tmp/fake-state.md
-    : > /tmp/empty-findings.md
-    bash /path/to/agent-flow/scripts/dispatch-codex-review.sh \
-      --state-file /tmp/fake-state.md \
-      --lawliet-findings /tmp/empty-findings.md
-    # Expected: prints "codex_ran: false" and "codex_skip_reason: unavailable"
-    # on stdout, exit code 0
-    ```
-
-## Reporting issues
-
-If the Codex co-review misbehaves (timeouts, mis-parsed verdicts, false BLOCKED, data-egress concerns), please open an issue at https://github.com/josix/agent-flow/issues with:
-- The output of `bash scripts/detect-codex-context.sh`
-- The `codex:` block from `.claude/orchestration.local.md`
-- The relevant Codex stderr lines (look for `warn:` prefixes from Phase 4)
+- [Using Orchestrate](using-orchestrate.md): profiles, results and the panel
+- [Design Decisions](../architecture/design-decisions.md): ADR-012, ADR-014 and ADR-016
