@@ -690,7 +690,7 @@ Every round already used new reviewers, but a fix round shows them only the fix 
 - The reviewers aren't told earlier findings, rejections or that a review passed, and each gets its own of five angles, which change from pass to pass.
 - Every ERROR or WARNING of a pass goes to the vote. A kept finding goes to a fix round and starts the count again. It never earns the automatic extra round.
 - A reviewer that is lost or invalid after one more attempt is no clean pass: the run ends `unverified` with the gap `no_fresh_review`. No evidence is not a pass.
-- Tests, types, lint and build aren't run again, and Codex takes no part. Fix-round caps are unchanged; the passes have their own bound (3 or 4 passes in `standard`, 8 or 10 in `thorough`).
+- Tests, types, lint and build aren't run again, and Codex takes no part. Fix-round caps are unchanged; the passes have their own bound (at most 3 passes in `standard` and 8 in `thorough`).
 - The result reports what each reviewer raised and kept, what only the panel raised, how many agents ran, and what each pass added.
 
 ### Rationale

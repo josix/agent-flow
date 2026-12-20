@@ -58,7 +58,8 @@ rarely be found later. New reviewers now read the whole change:
   during it. `standard` needs 1 clean pass, `thorough` 2 in a row, `fast` none. A kept finding goes to a fix round (or
   ends the run `capped` when none is left) and starts the count again. It never earns the automatic extra round. A
   reviewer that is lost or invalid after one more attempt is no clean pass: the run ends `unverified` with `gap`
-  `no_fresh_review`.
+  `no_fresh_review`. If a file outside the review changed during a pass, a caveat says so: the pass counts, but nobody
+  reviewed that file.
 
 ## What the report must show
 
@@ -66,6 +67,8 @@ rarely be found later. New reviewers now read the whole change:
   4 reject") and each voter's reason, so the user can overrule the panel.
 - **Fresh re-review**: `fresh` (`needed`, `clean`, `passes`, `added`) and, per pass, `history[].fresh[]` with what it
   `added`. Name the kept findings that only the panel raised (`history[].panel_only`) and, per reviewer, what was raised
-  against kept (`history[].raised` and `kept`). `history`, `fresh` and `agents` describe one launch, so add them up over a relaunch.
+  against kept (`history[].raised` and `kept`). `panel_only` includes what a fresh pass found; `open`, `errors`, `gap`, `raised` and
+  `kept` of a round describe it before its fresh passes. `fresh[].angles` has the number of each reviewer's angle.
+  `history`, `fresh` and `agents` describe one launch, so add them up over a relaunch.
 - **Review degraded**: each entry of `review_degraded`. A run with a degraded review is "done with caveats", so name it in
   the first line.

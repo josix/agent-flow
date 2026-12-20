@@ -346,6 +346,7 @@ const OUTCOMES = {
 const freshWith = (findings, over = {}, ids = {}) => ctx => panelReply({ ...ctx.scopeIds, ...ids }, { verdict: findings.length ? 'NEEDS_CHANGES' : 'APPROVED', findings: findings.map(asFinding), ...over })
 OUTCOMES.Fresh = {
   ok: { reply: freshWith([]) },
+  okWrites: { writes: true, reply: freshWith([]) },  // a file outside the review changes meanwhile
   error: { raises: [['ERROR', 1]], reply: freshWith([['ERROR', 1]]) },
   warning: { raises: [['WARNING', 3]], reply: freshWith([['WARNING', 3]]) },
   twoErrors: { raises: [['ERROR', 1], ['ERROR', 2]], reply: freshWith([['ERROR', 1], ['ERROR', 2]]) },
@@ -591,7 +592,9 @@ function freshRun(round, panel, git, need, at) {
     const doubt = git && (after.lost || after.stale)
     at.fresh.passes++
     at.fresh.added += open.length
-    at.freshLog.push({ round: at.round, pass: p, kept: open, lost, clean: !open.length && !lost.length && !doubt })
+    const clean = !open.length && !lost.length && !doubt
+    at.fresh.clean = clean ? at.clean + 1 : 0
+    at.freshLog.push({ round: at.round, pass: p, kept: open, lost, clean })
     at.judged = !git || after.lost ? undefined : after.state
     if (doubt) for (const g of Object.keys(ALL)) if (!isBad(at.gates[g])) at.gates[g] = 'none'
     if (git && after.lost) return { status: 'blocked' }
@@ -609,7 +612,7 @@ function expectation({ args, events }, open, judged) {
   const panel = args.panel || []
   const first = (Number(args.start_round) || 0) + (args.extra_round ? 1 : 0)
   const limit = args.extra_round ? first : FIX_ROUNDS[args.profile]
-  const at = { status: '', open, gates: null, gap: '', round: first, retries: [], reviewGap: 'no_review', judged, fresh: { needed: FRESH_REQUIRED[args.profile], passes: 0, added: 0 }, freshLog: [] }
+  const at = { status: '', open, gates: null, gap: '', round: first, retries: [], reviewGap: 'no_review', judged, fresh: { needed: FRESH_REQUIRED[args.profile], passes: 0, added: 0, clean: 0 }, freshLog: [] }
   const begin = events[0]
   if (begin.fact.ends) return { ...at, status: 'blocked', round: Number(args.start_round) || 0 }
   const git = !begin.noGit
@@ -761,7 +764,9 @@ function violations({ launches, error }, model) {
     // Sound work completes: nobody found anything, and at most one process mistake that can be repaired.
     const odd = events.filter(e => !['ok', 'okWrites', 'accept'].includes(e.outcome))
     if (launches.length === 1 && !args.prior_findings && (args.start_round || 0) === 0 && (!odd.length || (odd.length === 1 && odd[0].fact.slip))) need(result.status === 'complete', `sound work ended ${result.status} after ${odd.length ? `one ${odd[0].kind} ${odd[0].outcome}` : 'no mistake'}`)
-    need(!wrote || result.caveats.some(c => c.includes('files outside the review changed')), 'files written by the checks are not mentioned')
+    need(!wrote || result.caveats.some(c => c.includes('files outside the review changed while the checks ran')), 'files written by the checks are not mentioned')
+    const wroteFresh = rounds.some(r => [...new Set(r.filter(e => e.fresh).map(e => e.fresh))].some(p => { const s = freshSettled(r, p); return s.asked && !s.lost && !s.stale && s.state !== (p > 1 ? freshSettled(r, p - 1) : settled(r)).state }))
+    need(wroteFresh === result.caveats.some(c => c.includes('changed during a fresh re-review pass')), `the caveat about files that changed during a fresh pass is ${wroteFresh ? 'missing' : 'wrong'}`)
     const lastPass = events[events.length - 1].pass
     const uncounted = Boolean(want.gates) && want.gates.tests === 'pass' && events.some(e => e.pass === lastPass && e.outcome === 'noTestCount')
     need(result.caveats.some(c => c.includes('test count not reported')) === uncounted, 'the caveat about a missing test count is wrong')
@@ -784,7 +789,8 @@ function telemetry({ events, result }, want, args, need) {
   const count = n => (n > 5 ? 6 : n)
   for (const h of result.history) {
     const round = events.filter(e => e.pass === h.round - firstRound + 1)
-    const only = standing(round, panel).filter(f => f.authors.every(a => panel.includes(a))).length
+    const byPanel = f => f.authors.every(a => panel.includes(a))
+    const only = standing(round, panel).filter(byPanel).length + want.freshLog.filter(x => x.round === h.round).flatMap(x => x.kept).filter(byPanel).length
     need(h.panel_only.length === count(only), `round ${h.round} reports ${h.panel_only.length} panel-only entries for ${only} finding(s)`)
   }
   // Fresh passes: the required number, who ran, and what each pass reported.
@@ -792,6 +798,7 @@ function telemetry({ events, result }, want, args, need) {
   need(needed ? Boolean(result.fresh) && result.fresh.needed === needed : result.fresh === null, `fresh is ${JSON.stringify(result.fresh)} in ${args.profile}`)
   if (needed && result.fresh) {
     need(result.fresh.passes === want.fresh.passes && result.fresh.added === want.fresh.added, `fresh reports ${result.fresh.passes} pass(es) with ${result.fresh.added} added, not ${want.fresh.passes} with ${want.fresh.added}`)
+    need(result.fresh.clean === want.fresh.clean, `fresh.clean is ${result.fresh.clean}, not ${want.fresh.clean}`)
     need(result.status !== 'complete' || result.fresh.clean === needed, `complete after ${result.fresh.clean} clean pass(es), ${needed} needed`)
   }
   const key = e => `${e.round}.${e.fresh}`
@@ -904,7 +911,7 @@ const MODELS = [
     outcomes: { Lawliet: ['ok', 'error', 'warning'], Lens: ['ok', 'error', 'warning', 'lost'], Vote: ['accept', 'reject', 'lost'], Alphonse: ['ok', 'fail'] } },
   // The fresh re-review: every outcome of one pass, then passes composed over several rounds.
   { name: 'rounds, standard, panel of one, fresh passes', compose: true, args: launch({ profile: 'standard', panel: ['security'] }),
-    outcomes: { Fresh: ['ok', 'error', 'warning', 'lost', 'uncited', 'mismatch', 'otherDiffError'], FreshAgain: ['ok', 'lost'], FreshVote: ['accept', 'reject'] } },
+    outcomes: { Fresh: ['ok', 'okWrites', 'error', 'warning', 'lost', 'uncited', 'mismatch', 'otherDiffError'], FreshAgain: ['ok', 'lost'], FreshVote: ['accept', 'reject'] } },
   { name: 'rounds, standard, fresh findings and the extra round', compose: true, args: launch({ profile: 'standard' }),
     outcomes: { Lawliet: ['ok', 'error', 'twoErrors'], Fresh: ['ok', 'error', 'twoErrors'] } },
   { name: 'rounds, thorough, fresh passes, no panel', compose: true, args: launch({ profile: 'thorough' }),
@@ -1065,14 +1072,16 @@ const SEEDED = [
   // The fresh re-review
   ['a clean first round completes', 'fast: 0, standard: 1,', 'fast: 0, standard: 0,'],
   ['one fresh pass is enough in thorough', 'thorough: 2 }', 'thorough: 1 }'],
-  ['clean passes survive a fix round', '  freshClean = 0\n  let fromFresh', '  let fromFresh'],
-  ['a lost reviewer counts as a clean pass', 'if (fresh.lost.length) return', 'if (false) return'],
+  ['clean passes survive a pass that found something', 'fresh.record.clean ? freshClean + 1 : 0', 'fresh.record.clean ? freshClean + 1 : freshClean'],
+  ['a file that changed outside the review during a fresh pass is not mentioned', '!fresh.now.changed && !sameTree(fresh.now.tree, judgedTree)', 'false'],
+  ['what only the panel found in a fresh pass is not reported as such', 'brief(fresh.kept.filter(fromPanel))', '[]'],
+  ['a lost reviewer counts as a clean pass', 'if (fresh.lost.length) return', 'if (fresh.lost.length) freshClean = FRESH_NEEDED; else if (false) return'],
   ['a lost fresh reviewer is not asked again', 'if (!problem) return { replies: [first], lost: false }', 'if (true) return { replies: [first], lost: Boolean(problem) }'],
   ['a fresh review of another diff counts', ": scopeMismatch(reply, scope) || (lawliet", ': (lawliet'],
   ['findings of a fresh pass are dropped', 'fresh.kept.map(withId)', '[].map(withId)'],
   ['findings of a first, invalid fresh attempt are dropped', 'for (const reply of answer.replies) {', 'for (const reply of answer.replies.slice(-1)) {'],
   ['a fresh objection without a citation is dropped', ' || cap(uncited(reply), 1500)', " || ''"],
-  ['files changed during a fresh pass are accepted', 'if (fresh.now.changed) return', 'if (false) return'],
+  ['files changed during a fresh pass are accepted', 'if (fresh.now.changed) return', 'if (fresh.now.changed) freshClean = FRESH_NEEDED; else if (false) return'],
   ['good results survive files changed during a fresh pass', 'if (fresh.now.changed) gates = distrust(', 'if (false) gates = distrust('],
   ['a lost probe after a fresh pass is ignored', 'if (fresh.now.problem) return', 'if (false) return'],
   ['an edit during a fresh pass counts as a fix', 'judgedTree = fresh.now.tree', "judgedTree = probe.tree || ''"],

@@ -36,7 +36,8 @@ export const meta = {
 //   escalation  Loid found a load-bearing assumption contradicted: ask the user, then relaunch
 //   blocked     the run could not proceed (bad arguments, wrong directory, a failed dispatch)
 // The result also reports agents (every dispatch of this launch) and fresh ({ needed, clean, passes, added }, null in fast). Each history entry
-// has raised and kept (blocking findings per reviewer before and after the vote), panel_only (kept findings that only lenses raised), agents, and fresh (one entry per fresh pass).
+// has raised and kept (blocking findings per reviewer before and after the vote), panel_only (kept findings that only lenses raised, also in a fresh pass), agents, and fresh (one entry per
+// fresh pass; angles has the number of each reviewer's angle in ANGLES, from 1). Its open, errors, gap, raised and kept describe the round before its fresh passes.
 
 // <pure> — decision functions without side effects; scripts/ tests load this block on its own.
 const GATES = ['tests', 'types', 'lint', 'build']
@@ -370,7 +371,7 @@ function nextStep({ round, limit, userExtra, extraUsed, open, previous, panelMod
 
 // The angle of reviewer `index` when `done` passes came before. As many angles as reviewers in a full panel, so
 // nobody shares one within a pass, and nobody gets the same one twice in as many passes.
-const angleFor = (done, index) => ANGLES[(done + index) % ANGLES.length]
+const angleFor = (done, index) => (done + index) % ANGLES.length
 
 // What each reviewer contributed: a count per name in `source`, so a merged finding counts for each author.
 function tally(findings) {
@@ -857,7 +858,7 @@ async function vote(candidates, round, pass) {
     if (result.adopted) adopted.push({ severity: c.severity, file: c.file, line: c.line, issue: notes.length ? `${c.issue} (panel notes — ${notes.join('; ')})` : c.issue, source: c.source })
     else panelRejected.push({ round, ...(pass ? { pass } : {}), severity: c.severity, file: c.file, line: c.line, issue: cap(c.issue, 1000), authors: c.authors, rule: result.rule, votes: result.cast })
   }
-  if (candidates.length) log(`Panel round ${round}: ${adopted.length} adopted of ${candidates.length} finding(s)`)
+  if (candidates.length) log(`Panel round ${round}${pass ? `, fresh pass ${pass}` : ''}: ${adopted.length} adopted of ${candidates.length} finding(s)`)
   return adopted
 }
 
@@ -886,7 +887,7 @@ async function askFresh(who, round, pass, angle, files) {
 
 // Lawliet's fresh reply -> { findings, exempt }. An objection without file:line, or an intent mismatch, goes to Loid without a vote.
 function readFresh(reply) {
-  const objection = text(reply.intent_mismatch) || cap(uncited(reply), 1500)
+  const objection = cap(text(reply.intent_mismatch), 1500) || cap(uncited(reply), 1500)
   return {
     findings: list(reply.findings).map(f => normalizeFinding(f, 'lawliet')),
     exempt: objection ? [{ severity: 'ERROR', file: 'intent', line: 0, issue: objection, source: 'lawliet' }] : [],
@@ -897,7 +898,9 @@ function readFresh(reply) {
 async function freshPass(round, pass) {
   phase(FRESH_PHASE)
   const files = [...loidFiles]
-  const answers = await parallel(VOTERS.map((who, i) => () => askFresh(who, round, pass, angleFor(FIRST_ROUND * FRESH_NEEDED + freshPasses, i), files)))
+  // The first round of this launch only shifts the start, so that a relaunch doesn't begin with the same angles again.
+  const angles = VOTERS.map((_, i) => angleFor(FIRST_ROUND * FRESH_NEEDED + freshPasses, i))
+  const answers = await parallel(VOTERS.map((who, i) => () => askFresh(who, round, pass, ANGLES[angles[i]], files)))
   const found = []
   const exempt = []
   const lost = []
@@ -918,7 +921,8 @@ async function freshPass(round, pass) {
   const kept = addFindings([], exempt.concat(reviewed))
   const now = await recheck(round, pass)
   const clean = !kept.length && !lost.length && !now.changed && !now.problem
-  return { kept, lost, now, record: { pass, raised: tally(raised.concat(exempt)), kept: tally(kept), added: brief(kept), lost, clean } }
+  log(`Fresh pass ${pass} in round ${round}: ${clean ? 'clean' : `not clean, ${kept.length} finding(s) kept${lost.length ? `, no valid answer from ${lost.join(', ')}` : ''}${now.changed ? ', reviewed files changed or could not be checked' : ''}`}`)
+  return { kept, lost, now, record: { pass, angles: Object.fromEntries(VOTERS.map((who, i) => [who, angles[i] + 1])), raised: tally(raised.concat(exempt)), kept: tally(kept), added: brief(kept), lost, clean } }
 }
 
 function recordLoidItems(loid) {
@@ -1056,9 +1060,10 @@ for (let round = FIRST_ROUND; ; round++) {
   // ---- decide ----
   let open = addFindings(reviewOpen, checkFindings(gates)).map(withId)
   const gap = currentGap()
+  const fromPanel = f => f.source.split('+').every(s => PANEL.includes(s))
   const entry = {
     round, lawliet: lawliet ? lawliet.verdict : 'failed', codex: codex ? codex.verdict : 'not run', alphonse: alphonse ? alphonse.overall : 'failed', open: open.length, errors: open.filter(f => f.severity === 'ERROR').length, gap,
-    raised: tally(raised.concat(exempt)), kept: tally(reviewed.concat(exempt)), panel_only: brief(reviewed.filter(f => f.source.split('+').every(s => PANEL.includes(s)))), agents: dispatched - roundStart, fresh: [],
+    raised: tally(raised.concat(exempt)), kept: tally(reviewed.concat(exempt)), panel_only: brief(reviewed.filter(fromPanel)), agents: dispatched - roundStart, fresh: [],
   }
   history.push(entry)
   toFix = open
@@ -1066,16 +1071,19 @@ for (let round = FIRST_ROUND; ; round++) {
   if (now.problem) return finish('blocked', { reason: `Cannot fingerprint the directory after the checks: ${now.problem}`, loid: loidReport })
 
   // ---- fresh re-review: only when nothing is open and the evidence is complete ----
-  // The code may have changed since the last clean pass, so the count starts again.
-  freshClean = 0
   let fromFresh = false
   while (!open.length && !gap && freshClean < FRESH_NEEDED) {
     if (!probe.git && isRelaunch) caveats.add('outside git the fresh re-review read only the files this launch edited; files edited in an earlier launch were not re-read')
     const fresh = await freshPass(round, freshClean + 1)
     freshPasses++
+    // Every pass that isn't clean ends the round or the run below, so a later round starts from 0.
+    freshClean = fresh.record.clean ? freshClean + 1 : 0
     freshAdded += fresh.kept.length
     entry.fresh.push(fresh.record)
     entry.agents = dispatched - roundStart
+    if (fresh.kept.length) entry.panel_only = brief(fresh.kept.filter(fromPanel))  // a pass only runs when the round itself kept nothing
+    // The result reports the tree after the pass, so without this note nobody could see that something nobody reviewed came in.
+    if (probe.git && !fresh.now.changed && !sameTree(fresh.now.tree, judgedTree)) caveats.add('files outside the review changed during a fresh re-review pass; nobody reviewed them')
     judgedTree = fresh.now.tree
     toFix = open = fresh.kept.map(withId)
     fromFresh = open.length > 0
@@ -1084,7 +1092,6 @@ for (let round = FIRST_ROUND; ; round++) {
     if (open.length) break
     if (fresh.now.changed) return finish('unverified', { reason: `no_evidence: ${gapReason('no_evidence')}. ${fresh.now.changed}`, gap: 'no_evidence', loid: loidReport })
     if (fresh.lost.length) return finish('unverified', { reason: `no_fresh_review: ${fresh.lost.join(', ')} gave no valid answer in fresh pass ${fresh.record.pass}, even when asked again`, gap: 'no_fresh_review', loid: loidReport })
-    freshClean++
   }
 
   if (!open.length) {

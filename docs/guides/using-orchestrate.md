@@ -90,7 +90,7 @@ Open ERROR and WARNING findings and failed checks go to Loid in one batch. After
 
 Fix rounds read only the fix, so a problem that the first round missed is rarely found later. When nothing is open and every check has valid evidence, a `standard` run therefore doesn't end yet: new reviewers (Lawliet and each lens, without Codex) read the whole change. They are not told what was found or rejected before, and each takes a different angle: from the callers backwards, assuming a bug and looking for the counterexample, from the last file to the first, looking for what is missing, or following data and state through errors, retries and a second run. Every ERROR or WARNING they raise goes to the vote.
 
-A pass is clean when everyone answered validly, nothing was kept, and the reviewed files didn't change meanwhile. `standard` needs one clean pass, `thorough` two in a row, `fast` none. A kept finding goes to a fix round and starts the count again; a pass that finds something never earns the extra round. A reviewer that doesn't answer validly, even when asked again, is no clean pass: the run ends `unverified` with the gap `no_fresh_review`. The result shows what each pass added in `fresh` and in `history`, next to what each reviewer raised and what was kept.
+A pass is clean when everyone answered validly, nothing was kept, and the reviewed files didn't change meanwhile. `standard` needs one clean pass, `thorough` two in a row, `fast` none. A kept finding goes to a fix round and starts the count again; a pass that finds something never earns the extra round. A reviewer that doesn't answer validly, even when asked again, is no clean pass: the run ends `unverified` with the gap `no_fresh_review`. If a file outside the change is edited during a pass, the result says so in `caveats`, because nobody reviewed it. The result shows what each pass added in `fresh` and in `history`, next to what each reviewer raised and what was kept.
 
 ## Swarm exploration
 
@@ -113,7 +113,7 @@ Every agent counts against your usage limits. With all four lenses, one round of
 | `standard` | 16 | 30 |
 | `thorough` | 22 | 36 |
 
-If every round is needed, the workflow starts up to 76 agents in `standard` and 145 in `thorough` (90 and 159 with the automatic extra round, whose findings have no fresh pass). Exploration and planning come on top. So do Codex (one agent per round, none in a fresh pass) and repeated attempts. Most runs need fewer, because a run stops as soon as nothing is open and enough fresh passes are clean, and a vote is held only when there is a finding to judge.
+If every round is needed, the workflow starts up to 76 agents in `standard` and 145 in `thorough` (90 and 159 with the automatic extra round; the round that earns it has no fresh pass). Exploration and planning come on top. So do Codex (one agent per round, none in a fresh pass) and repeated attempts. Most runs need fewer, because a run stops as soon as nothing is open and enough fresh passes are clean, and a vote is held only when there is a finding to judge.
 
 Claude Code shows a `Large workflow` warning on the progress line when a run starts more than 25 agents or is projected to use more than 1.5 million tokens. A run with several fix rounds can reach that. The warning doesn't stop or limit the run. If you set a [workflow size guideline](https://code.claude.com/docs/en/workflows#set-a-size-guideline), its agent count replaces the 25. To end a run, open `/workflows`.
 

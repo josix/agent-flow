@@ -24,6 +24,7 @@ const HOME = { plugin_root: '/plugin', workdir: m.ROOT, state_file: '/repo/.clau
 async function run(replies, args = {}, world = { version: 0, written: 0 }) {
   const queues = Object.fromEntries(Object.entries(replies).map(([k, v]) => [k, v.slice()]))
   const calls = []
+  const logs = []
   const agent = async (prompt, options) => {
     const who = options.label.replace(/ r\d+( p\d+)?$/, '').replace(/^Loid:.*/, 'Loid')
     const queue = queues[who]
@@ -47,10 +48,10 @@ async function run(replies, args = {}, world = { version: 0, written: 0 }) {
     throw new Error(`unexpected dispatch ${options.label}`)
   }
   const launch = args === null ? undefined : { intent: 'Goal: test task', ...HOME, ...args }
-  const result = await script(agent, m.parallel, () => {}, () => {}, launch)
+  const result = await script(agent, m.parallel, () => {}, line => logs.push(line), launch)
   // again(replies, over): relaunch with what this launch returned, in the same directory.
   const again = (more, over = {}, how = {}) => run(more, { ...m.relaunchArgs(launch, result, how), ...over }, world)
-  return { result, calls, world, again, of: who => calls.filter(c => c.who === who) }
+  return { result, calls, logs, world, again, of: who => calls.filter(c => c.who === who) }
 }
 
 let failed = 0
@@ -630,6 +631,10 @@ async function scenarios() {
     const { result } = await run({ Lawliet: [law([err('a.ts', 3)])], 'Lens correctness': [lens(warn('a.ts', 3))] }, PANEL2)
     eq([result.history[0].raised, result.history[0].kept, result.history[0].panel_only], [{ lawliet: 1, correctness: 1 }, { lawliet: 1, correctness: 1 }, []], 'merged')
   })
+  await test('T4: an objection without a citation counts as raised and as kept', async () => {
+    const { result } = await run({ Lawliet: [law([], { verdict: 'NEEDS_CHANGES', intent_mismatch: 'no endpoint was added' })] }, PANEL2)
+    eq([result.history[0].raised, result.history[0].kept], [{ lawliet: 1 }, { lawliet: 1 }], 'history')
+  })
   await test('T3: long lists are cut and the history stays small', async () => {
     const long = (...lines) => lens(...lines.map(n => m.finding('ERROR', n, 'a.ts', 'x'.repeat(300))))
     const many = Array.from({ length: 12 }, (_, i) => i + 1)
@@ -675,6 +680,9 @@ async function scenarios() {
     const angles = ['lawliet', ...lenses].map(who => freshCalls(calls, `Fresh ${who}`).map(angleOf))
     for (const n of [0, 1, 2]) eq(new Set(angles.map(a => a[n])).size, 5, `within pass ${n}`)
     for (const own of angles) eq(new Set(own).size, 3, 'across the passes of one reviewer')
+    const { ANGLES } = m.pureFunctions(SRC, ['ANGLES'])
+    const reported = result.history.flatMap(h => h.fresh).map(p => Object.values(p.angles).map(n => ANGLES[n - 1]))
+    eq(reported, [0, 1, 2].map(n => angles.map(a => a[n])), 'the history names the angles that were given')
   })
   await test('F3: a finding of a pass goes to Loid, then a new pass is needed', async () => {
     const { result, of, calls } = await run({ 'Fresh lawliet': [lens(err('b.ts', 2))] })
@@ -717,13 +725,13 @@ async function scenarios() {
     for (const [reply, words] of [[objection, 'removes the auth check'], [mismatch, 'no endpoint was added']]) {
       const { result, of, calls } = await run({ 'Fresh lawliet': [reply] }, { panel: ['security'] })
       eq([result.status, of('Loid').length, freshCalls(calls, 'Fresh vote security').length, freshCalls(calls, 'Fresh again lawliet').length], ['complete', 2, 0, 0], words)
-      has(of('Loid')[1].prompt, words, 'fix prompt'); eq(result.history[0].fresh[0].kept, { lawliet: 1 }, 'kept')
+      has(of('Loid')[1].prompt, words, 'fix prompt'); eq([result.history[0].fresh[0].raised, result.history[0].fresh[0].kept], [{ lawliet: 1 }, { lawliet: 1 }], 'raised and kept')
     }
   })
   await test('F9: a finding that the vote drops leaves a clean pass and a record with the pass', async () => {
     const { result, of } = await run({ 'Fresh lawliet': [lens(err('b.ts', 7))], 'Fresh vote security': [ballot({ F1: 'REJECT' })] }, { panel: ['security'] })
     eq([result.status, of('Loid').length, result.panel.rejected.map(r => [r.pass, r.file])], ['complete', 1, [[1, 'b.ts']]], 'result')
-    eq(result.history[0].fresh[0], { pass: 1, raised: { lawliet: 1 }, kept: {}, added: [], lost: [], clean: true }, 'record')
+    eq(result.history[0].fresh[0], { pass: 1, angles: { lawliet: 1, security: 2 }, raised: { lawliet: 1 }, kept: {}, added: [], lost: [], clean: true }, 'record')
   })
   await test('F10: a finding that was rejected before reaches the voters again, next to a different one', async () => {
     const { of } = await run({ 'Lens security': [lens(err('b.ts', 7))], 'Vote lawliet': [ballot({ F1: 'REJECT' })], 'Fresh lawliet': [lens(err('b.ts', 7), err('a.ts', 9))] }, { panel: ['security'] })
@@ -793,6 +801,84 @@ async function scenarios() {
     eq([result.status, of('Loid').length, result.rounds_used], ['capped', 1, 3], 'relaunch'); has(result.reason, 'found by a fresh re-review pass', 'reason')
   })
 
+  await test('F20: a file outside the review that changes during a pass is named, whoever wrote it', async () => {
+    const writes = ctx => { ctx.world.written++; return m.panelReply(ctx.scope) }
+    const quiet = await run({}, { profile: 'thorough' })
+    eq(quiet.result.caveats, [], 'nothing changed')
+    for (const n of [0, 1]) {
+      const { result } = await run({ 'Fresh lawliet': n ? [lens(), writes] : [writes] }, { profile: 'thorough' })
+      eq([result.status, result.tree], ['complete', m.treeOf('1c1')], `pass ${n + 1}`); has(result.caveats.join('\n'), 'files outside the review changed during a fresh re-review pass', 'caveat')
+    }
+    const checks = (await run({ Alphonse: [writing()] }, { profile: 'thorough' })).result.caveats.join('\n')
+    has(checks, 'while the checks ran', 'the checks wrote it'); lacks(checks, 'during a fresh', 'and no pass did')
+  })
+  await test('F21: fresh.clean counts only passes that still hold when the run ends', async () => {
+    const { result } = await run({ 'Fresh lawliet': [lens(), lens(err('z.ts', 1))] }, { profile: 'thorough', start_round: 3 })
+    eq([result.status, result.fresh], ['capped', { needed: 2, clean: 0, passes: 2, added: 1 }], 'result')
+  })
+  await test('F22: panel_only and the log tell what a pass found', async () => {
+    const { result, logs } = await run({ 'Fresh security': [lens(err('b.ts', 2))], 'Lens security': [lens(), lens(err('c.ts', 4))] }, { panel: ['security'] })
+    eq(result.history.map(h => h.panel_only), [['ERROR b.ts:2 [security] ERROR at 2'], ['ERROR c.ts:4 [security] ERROR at 4'], []], 'panel_only')
+    const text = logs.join('\n')
+    for (const part of ['Panel round 0, fresh pass 1: 1 adopted of 1', 'Fresh pass 1 in round 0: not clean, 1 finding(s) kept', 'Panel round 1: 1 adopted of 1', 'Fresh pass 1 in round 2: clean']) has(text, part, 'log')
+  })
+  await test('F23: long answers are cut before they reach Loid or the result', async () => {
+    const long = 'x'.repeat(9000)
+    for (const over of [{ intent_mismatch: long }, { verdict: 'NEEDS_CHANGES', summary: long }]) {
+      const { of } = await run({ 'Fresh lawliet': [ctx => m.panelReply(ctx.scope, over)] })
+      has(of('Loid')[1].prompt, '[cut]', 'fix prompt'); lacks(of('Loid')[1].prompt, 'x'.repeat(1600), 'fix prompt')
+    }
+    const edited = ctx => { if (ctx.world.version < 2) ctx.world.version = 2; return m.recheckReply(2, ctx.prompt, { changed_reviewed: Array(900).fill('long/name.ts') }) }
+    const { result } = await run({ 'Probe fresh': [edited], 'Probe fresh again': [edited] })
+    has(result.reason, '[cut]', 'names'); eq(result.reason.length < 1000, true, 'a short reason')
+  })
+  await test('F24: the agent and pass numbers in the command and the docs are what a run really starts', async () => {
+    const panel = ['correctness', 'security', 'maintainability', 'tests']
+    const two = (...fs) => ({ 'Lawliet': law([fs[0]]), 'Lens correctness': lens(fs[1]), 'Fresh lawliet': lens(fs[0]), 'Fresh correctness': lens(fs[1]) })
+    const found = two(err('a.ts', 1), err('b.ts', 2))
+    // A round that costs the most: two findings that every voter rejects, then passes of which the last one keeps both.
+    const most = async (profile, extra) => {
+      const rounds = { standard: 3, thorough: 4 }[profile] + (extra ? 1 : 0)
+      const passes = needs[profile]
+      const earns = round => extra && round === rounds - 2   // the round that earns the extra one keeps a finding, so it has no pass
+      const replies = { Lawliet: [], 'Lens correctness': [], 'Fresh lawliet': [], 'Fresh correctness': [] }
+      for (const who of ['lawliet', ...panel]) { replies[`Vote ${who}`] = []; replies[`Fresh vote ${who}`] = [] }
+      for (let round = 0; round < rounds; round++) {
+        for (const who of ['Lawliet', 'Lens correctness']) replies[who].push(found[who])
+        for (const who of ['lawliet', ...panel]) replies[`Vote ${who}`].push(ballot(earns(round) ? { F1: 'REJECT', F2: 'ACCEPT' } : { F1: 'REJECT', F2: 'REJECT' }))
+        for (let p = 1; p <= passes && !earns(round); p++) {
+          for (const who of ['Fresh lawliet', 'Fresh correctness']) replies[who].push(found[who])
+          for (const who of ['lawliet', ...panel]) replies[`Fresh vote ${who}`].push(ballot(p < passes ? { F1: 'REJECT', F2: 'REJECT' } : { F1: 'ACCEPT', F2: 'ACCEPT' }))
+        }
+      }
+      const { result } = await run(replies, { panel, profile })
+      eq(result.status, 'capped', `${profile} at its most expensive`)
+      return result
+    }
+    const agents = {}
+    const passes = {}
+    for (const profile of ['standard', 'thorough']) {
+      const clean = (await run({}, { panel, profile })).result.agents
+      const once = (await run({ Lawliet: [law([err('a.ts', 1)])] }, { panel, profile })).result
+      const votes = 4   // once holds one vote, by everyone but Lawliet; a fifth voter needs a second author
+      agents[profile] = [clean, once.agents, (await most(profile, false)).agents, (await most(profile, true)).agents]
+      passes[profile] = [(await most(profile, false)).fresh.passes, (await most(profile, true)).fresh.passes]
+      eq(once.agents - clean, 9 + votes, `${profile}: one fix round`)
+    }
+    eq([agents.standard[0], agents.standard[2], agents.standard[3]], [16, 76, 90], 'standard'); eq([agents.thorough[0], agents.thorough[2], agents.thorough[3]], [22, 145, 159], 'thorough')
+    eq(passes, { standard: [3, 3], thorough: [8, 8] }, 'passes')
+    const read = file => fs.readFileSync(`${__dirname}/../${file}`, 'utf8').replace(/\s+/g, ' ')
+    const [s, t] = [agents.standard, agents.thorough]
+    const command = read('commands/orchestrate.md')
+    has(command, `${s[0]} agents in \`standard\` and ${t[0]} in \`thorough\``, 'command'); has(command, `up to ${s[2]} and ${t[2]}`, 'command'); has(command, `(${s[3]} and ${t[3]} with`, 'command')
+    const guide = read('docs/guides/using-orchestrate.md')
+    has(guide, `| \`standard\` | ${s[0]} |`, 'guide'); has(guide, `| \`thorough\` | ${t[0]} |`, 'guide'); has(guide, `up to ${s[2]} agents in \`standard\` and ${t[2]} in \`thorough\` (${s[3]} and ${t[3]} with`, 'guide')
+    const adr = read('docs/architecture/design-decisions.md')
+    has(adr, `a clean \`standard\` run takes ${s[0]} instead of 10, a clean \`thorough\` run ${t[0]}, and the maximum is ${t[2]} in \`thorough\` (${t[3]} with`, 'ADR'); has(adr, `at most ${passes.standard[1]} passes in \`standard\` and ${passes.thorough[1]} in \`thorough\``, 'ADR')
+    const word = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven'][m.pureFunctions(SRC, ['ANGLES']).ANGLES.length]
+    has(adr, `${word} angles`, 'ADR'); has(read('skills/verification-gates/references/review-panel.md'), `${word} angles`, 'review-panel')
+  })
+
   console.log('script rules')
   await test('the script avoids what the workflow runtime forbids, and long texts are cut', async () => {
     for (const banned of [/Date\.now/, /Math\.random/, /new Date\(\s*\)/, /\bimport\s*\(/, /\brequire\s*\(/]) if (banned.test(SRC)) throw new Error(`uses ${banned}`)
@@ -851,7 +937,7 @@ async function tables() {
     for (let n = 0; n < 12; n++) {
       same(`everyone differs within pass ${n}`, new Set(turns.map(i => g.angleFor(n, i))).size, reviewers)
       same(`reviewer 0 repeats nothing from pass ${n} on`, new Set(turns.map(i => g.angleFor(n + i, 0))).size, reviewers)
-      same('a known angle', g.ANGLES.includes(g.angleFor(n, 0)), true)
+      same('a known angle', typeof g.ANGLES[g.angleFor(n, 0)], 'string')
     }
   })
   await test('single checks', () => {
