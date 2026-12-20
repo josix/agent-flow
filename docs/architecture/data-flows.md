@@ -29,6 +29,11 @@ sequenceDiagram
         V-->>W: Findings, check results, fingerprints
         W->>W: Vote, judge evidence
     end
+    loop Until enough clean passes, or a finding
+        W->>V: Fresh review: whole diff, no earlier findings, other angle
+        V-->>W: Findings
+        W->>W: Vote, probe after the pass
+    end
     W-->>O: Status, findings, checks, caveats
     O->>O: Probe again and compare
     O->>ST: Close
@@ -44,10 +49,11 @@ sequenceDiagram
 | Senku | Loid | Plan file under `.claude/agent-reports/` |
 | Probe | Workflow | Directory identity, snapshot, hash of the reviewed files, diff path and its two IDs, what the diff leaves out, configured checks |
 | Workflow | Lawliet, Panelist, Codex | Path of the same diff. After a fix round, only the fix |
+| Workflow | Lawliet, Panelist (fresh pass) | Path of the whole diff and an angle, no earlier findings or rejections, no Codex |
 | State file | Codex | Task and intent |
 | Lawliet, Alphonse | Workflow | Each check with command, exit code, output and fingerprints |
 | Workflow | Loid | Adopted findings and failed checks, each with an ID |
-| Workflow | Main session | `status`, `open_findings`, `checks`, `caveats`, `review_degraded`, `loid_incomplete`, rejected findings with votes |
+| Workflow | Main session | `status`, `open_findings`, `checks`, `caveats`, `review_degraded`, `loid_incomplete`, rejected findings with votes, `agents`, `fresh`, and per round what each reviewer raised and kept |
 
 The comments at the top of `workflows/implement-review-verify.js` list all arguments and results.
 
@@ -71,6 +77,8 @@ flowchart TB
 ```
 
 Missing tools, environment blocks and missing evidence never go to Loid. If nothing else is open, the run ends as `unverified`.
+
+If nothing is open and the evidence is complete, fresh passes follow: new reviewers read the whole diff, and what they raise goes through the same vote. A kept finding starts a fix round and the count of clean passes again.
 
 ## /deep-dive
 

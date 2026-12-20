@@ -14,7 +14,8 @@ and verify (Alphonse), so that nobody approves their own work.
 - Call the change done only when the run ended `complete` and the re-check in Phase 6 passed. `capped`,
   `unverified`, `escalation`, `blocked`, stopped and errored runs are not done, and the first line of your report
   says so. A reader who stops there must not come away thinking the change was checked. The one exception: the user
-  accepted findings that only Codex raised. Then, after the same re-check, it is "done with caveats".
+  accepted findings that only Codex raised. Then, after the same re-check, it is "done with caveats", and say that the
+  fresh re-review may not have run, because the run ended `capped` before it.
 - `<orchestration-complete>` tells the user that the work was verified. Emit it only after `complete` with a passed
   re-check, never for that exception and never for a report-only run.
 - Don't edit the code yourself during a run, not even a small fix after the review: nobody would have reviewed it.
@@ -102,6 +103,9 @@ Choose it yourself and tell the user in one line, with the reason. The first row
 If the work turns out wider or riskier than classified, move up at the next launch. Never move down: the risk you
 saw doesn't go away.
 
+A run ends `complete` only after fresh reviewers have read the whole change and found nothing new: 1 clean fresh pass
+in `standard`, 2 in a row in `thorough`, none in `fast`.
+
 ## Phase 1: Explore (Riko)
 
 Skip for `fast`. In `${CLAUDE_PLUGIN_ROOT}/skills/exploration-strategy/references/`, read `context-preambles.md`
@@ -146,8 +150,9 @@ bash "$U" --phase implementation --gate-result <passed|skipped> --agent Senku
 ## Phases 3-5: Implement, review, verify
 
 The workflow holds the round cap, the parallel review, the vote and the evidence rules. This command is the
-instruction to launch it. With the full panel, all rounds of a `standard` run take up to 43 agents and of a `thorough`
-run 57, and more with Codex, repeated attempts or the automatic extra round. Tell the user before a `thorough` run.
+instruction to launch it. With the full panel, a clean first round takes 16 agents in `standard` and 22 in `thorough`, and
+all rounds take up to 76 and 145, more with Codex, repeated attempts or the automatic extra round (90 and 159 with
+that round). Tell the user before a `thorough` run.
 
 ```
 Workflow({ name: "agent-flow:implement-review-verify", args: {
@@ -179,13 +184,16 @@ Pass real JSON values, not a JSON string.
 ### What came back?
 
 Report `caveats`, `review_degraded`, `loid_incomplete` and `panel.rejected` (with its votes, so that the user can
-overrule it) for every status.
+overrule it) for every status. Say what the fresh re-review did: `fresh.passes` passes, how many of the `fresh.needed`
+required ones were clean (`fresh.clean`), and what each pass added (`history[].fresh[].added`). Name the findings in
+`history[].panel_only`, which only the panel raised. Add up `history`, `fresh` and `agents` over all launches of one run,
+because each launch reports its own.
 
 | Status | Do this |
 |---|---|
 | `complete` | Phase 6. With any caveat, degraded reviewer or skipped item it is "done with caveats" |
 | `capped` | Not done: list every `open_findings` entry. If `codex_only` is true, ask once: accept as is, fix it, or leave it open (the default). Otherwise ask only when an open finding is unsafe to ship |
-| `unverified` | Implemented, not verified: give `gap`, `reason` and the command that would settle it. Don't send it to Loid, who can't install a tool or repair an environment |
+| `unverified` | Implemented, not verified: give `gap`, `reason` and the command that would settle it. Don't send it to Loid, who can't install a tool or repair an environment. With `gap` `no_fresh_review` a fresh reviewer gave no valid answer: one relaunch is fine |
 | `escalation` | Ask the user with the `escalation` block, persist the corrected assumptions, then relaunch. Without an answer, stop as not done |
 | `blocked` | Show `reason`. Don't launch again with the same input |
 | Stopped by the user | Ask what they want. Don't resume on your own |
@@ -198,7 +206,7 @@ but without `prior_tree` is refused.
 
 ### Fallback without the workflow
 
-A reduced review: one reviewer, one fix round, no panel or Codex. Say so in the report's first line, and that
+A reduced review: one reviewer, one fix round, no panel, no Codex and no fresh re-review. Say so in the report's first line, and that
 `/config` > Dynamic workflows turns on the full one (off by default on Pro).
 
 1. Run the probe, and keep `root`, `root_id`, `withheld_id` and `tree` (the base):

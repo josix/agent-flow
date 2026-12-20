@@ -6,7 +6,7 @@ Read by `/orchestrate` when a run returns anything but a clean `complete`.
 
 | Status | Meaning |
 |---|---|
-| `complete` | Every configured check passed on the reviewed files, and nothing is open |
+| `complete` | Every configured check passed on the reviewed files, nothing is open, and the fresh re-review found nothing new (1 clean pass in `standard`, 2 in a row in `thorough`) |
 | `capped` | Blocking findings remain and no fix round is left |
 | `unverified` | Nothing to fix, but the checks don't prove that the change works; `gap` says why |
 | `escalation` | Loid found that the code contradicts an assumption the plan depends on |
@@ -24,6 +24,7 @@ to judge a failed check.
 | `preexisting_failures` | The only failures were there before this change | Name them. Fixing them is a separate task unless the user wants it now |
 | `no_evidence` | No usable result, even after one retry, or the reviewed files changed after the review | Say what was missing, for example that the checks ran in another directory. If `reason` names reviewed files that the checks rewrite, such as `junit.xml`, the user ignores them in git or removes them |
 | `no_review` | Lawliet didn't show that he read the diff under review, even when asked again | The checks passed but nobody vouches for the code. Relaunch once, or name it and let the user review the diff |
+| `no_fresh_review` | A fresh reviewer gave no valid answer in the fresh re-review, even when asked again | The checks passed and the review was clean, but the second reading is missing. One relaunch is fine, or name it and let the user review the diff |
 | `objection` | Lawliet returned NEEDS_CHANGES without a finding. One of his checks seemed to explain it, but that check is fine now | Quote his words from `reason` and let the user decide: they name a problem that nobody has answered |
 | `nothing_configured` | The project has no check to run | Say so, and describe how the change could be checked by hand |
 

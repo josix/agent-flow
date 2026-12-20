@@ -1,11 +1,12 @@
 export const meta = {
   name: 'implement-review-verify',
-  description: 'agent-flow Phases 3-5: Loid implements, then Lawliet + a multi-lens review panel (cross-examined) + optional Codex + Alphonse review/verify in parallel, with capped batched fix rounds. Completes only on evidence from the target directory.',
+  description: 'agent-flow Phases 3-5: Loid implements, then Lawliet + a multi-lens review panel (cross-examined) + optional Codex + Alphonse review/verify in parallel, with capped batched fix rounds, then fresh re-review passes by new reviewers who read the whole diff. Completes only on evidence from the target directory and after the required clean fresh passes.',
   whenToUse: 'Called by /agent-flow:orchestrate after planning. Not meant to be run directly.',
   phases: [
     { title: 'Implement', detail: 'Fingerprint the target directory, then Loid implements the plan (or locates the target from the intent)' },
     { title: 'Review & Verify', detail: 'Lawliet, panel lenses, Codex (optional) and Alphonse in parallel, then panel cross-examination' },
     { title: 'Fix', detail: 'Loid fixes all blocking findings in one batch' },
+    { title: 'Fresh review', detail: 'When nothing is open and the evidence is complete: new reviewers read the whole diff from a changing angle, 1 clean pass in standard, 2 in a row in thorough' },
   ],
 }
 
@@ -27,11 +28,15 @@ export const meta = {
 //   extra_round:      true for exactly one round that the user approved after `capped`
 //
 // Every return has the same envelope, see finish(). status is one of:
-//   complete    every configured check passed in the target directory on the reviewed files, nothing is open
+//   complete    every configured check passed in the target directory on the reviewed files, nothing is open, and the fresh re-review
+//               confirmed nothing new in 1 (standard) or 2 consecutive passes (thorough); fast needs none
 //   capped      blocking findings remain and no round is left; codex_only says whether only Codex objects
-//   unverified  nothing to fix, but the checks or the review don't support completion: gap and reason say why. Not a pass
+//   unverified  nothing to fix, but the checks or the review don't support completion: gap and reason say why (gap no_fresh_review: a fresh
+//               reviewer gave no valid answer, even when asked again). Not a pass
 //   escalation  Loid found a load-bearing assumption contradicted: ask the user, then relaunch
 //   blocked     the run could not proceed (bad arguments, wrong directory, a failed dispatch)
+// The result also reports agents (every dispatch of this launch) and fresh ({ needed, clean, passes, added }, null in fast). Each history entry
+// has raised and kept (blocking findings per reviewer before and after the vote), panel_only (kept findings that only lenses raised), agents, and fresh (one entry per fresh pass).
 
 // <pure> — decision functions without side effects; scripts/ tests load this block on its own.
 const GATES = ['tests', 'types', 'lint', 'build']
@@ -44,6 +49,16 @@ const LENSES = {
   maintainability: { title: 'Maintainability & design', focus: 'fit with the existing architecture and patterns of this repo; duplication; naming; unnecessary complexity or abstraction' },
   tests: { title: 'Test adequacy', focus: 'whether new and changed behaviour is tested; whether tests assert real behaviour rather than mocks; missing regression tests for the bug being fixed' },
 }
+// Clean fresh re-review passes in a row that a run needs before it is complete.
+const FRESH_PASSES = { fast: 0, standard: 1, thorough: 2 }
+// Each fresh reviewer reads the whole diff from one of these angles; the next pass brings another one.
+const ANGLES = [
+  'Start from the callers and users of what changed, and work back into the change: who relies on the old behaviour, and does the new code still serve them?',
+  'Assume the change contains one serious bug. Look for the input, state or order of events that exposes it, and name the counterexample.',
+  'Go through the diff from the last file to the first, and compare what each changed part promises (its name, comment or document) with what it does.',
+  'Look for what is missing: the case, caller, test or document that should have changed with this change and did not.',
+  'Follow the data and state that the change touches from start to end, also through an error, a retry, an interruption and a second run: where does it end up wrong?',
+]
 const SEVERITY_RANK = { ERROR: 2, WARNING: 1, INFO: 0 }
 const OBJECT_ID = /^[0-9a-f]{7,64}$/
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
@@ -352,6 +367,25 @@ function nextStep({ round, limit, userExtra, extraUsed, open, previous, panelMod
   const progress = previous && errors(open) > 0 && errors(open) < errors(previous.open)
   return progress && !extraUsed && !userExtra ? 'extra' : 'stop'
 }
+
+// The angle of reviewer `index` when `done` passes came before. As many angles as reviewers in a full panel, so
+// nobody shares one within a pass, and nobody gets the same one twice in as many passes.
+const angleFor = (done, index) => ANGLES[(done + index) % ANGLES.length]
+
+// What each reviewer contributed: a count per name in `source`, so a merged finding counts for each author.
+function tally(findings) {
+  const out = {}
+  for (const f of findings) for (const who of f.source.split('+')) out[who] = (out[who] || 0) + 1
+  return out
+}
+
+// Findings as short texts for the report: at most 5 of up to 160 characters, then a count of the rest.
+function brief(findings) {
+  const MOST = 5
+  // After a vote the issue already starts with the sources, as the voters saw it.
+  const short = f => { const t = `${f.severity} ${citation(f)} [${f.source}] ${f.issue.startsWith(`[${f.source}] `) ? f.issue.slice(f.source.length + 3) : f.issue}`; return t.length > 160 ? `${t.slice(0, 159)}…` : t }
+  return findings.length > MOST ? [...findings.slice(0, MOST).map(short), `and ${findings.length - MOST} more`] : findings.map(short)
+}
 // </pure>
 
 // ---------- launch state ----------
@@ -365,6 +399,7 @@ const ROUND_LIMIT = USER_EXTRA ? FIRST_ROUND : MAX_FIX_ROUNDS[PROFILE]
 const PANEL = list(A.panel).filter((l, i, a) => Object.keys(LENSES).includes(l) && a.indexOf(l) === i)
 const PANEL_MODE = PANEL.length > 0
 const VOTERS = ['lawliet', ...PANEL]
+const FRESH_NEEDED = FRESH_PASSES[PROFILE] || 0
 const REVIEWERS = ['lawliet', ...PANEL, ...(A.codex ? ['codex'] : []), 'alphonse']
 const INTENT = `## Intent (verbatim)\n\n${A.intent || ''}`
 
@@ -388,6 +423,11 @@ let gates = {}
 let reviewGap = 'no_review'   // '' once Lawliet's review of this round supports completion
 let heldWords = ''   // his objection, when only a check accounted for it: it blocks completion if that check turns out fine
 let advisory = []
+let freshClean = 0   // consecutive clean fresh passes since the code last changed
+let freshPasses = 0
+let freshAdded = 0   // kept findings that fresh passes added
+const loidFiles = new Set()   // every file Loid named, for the review outside git
+let dispatched = 0   // every agent started in this launch, whether or not it answered
 
 const withId = f => (f.id ? f : { ...f, id: `B${nextId++}` })
 toFix = normalizePrior(A.prior_findings).map(withId)
@@ -438,6 +478,8 @@ function finish(status, { reason = '', open = toFix, ...extra } = {}) {
     review_degraded: [...new Set([...list(A.prior_degraded).map(String).filter(n => !isSettled(n)), ...degraded])],
     loid_incomplete: incomplete.map(i => cap(i, 500)),
     rounds_used: currentRound,
+    agents: dispatched,
+    fresh: FRESH_NEEDED ? { needed: FRESH_NEEDED, clean: freshClean, passes: freshPasses, added: freshAdded } : null,
     review_base: reviewBase,
     withheld_id: withheldBase,
     root: probe ? probe.root : text(A.workdir),
@@ -522,6 +564,7 @@ const PANEL_REVIEW_SCHEMA = object(['scope_id', 'end_id', 'verdict', 'findings',
   scope_id: SCOPE_ID, end_id: END_ID,
   verdict: oneOf('APPROVED', 'NEEDS_CHANGES'), findings: arrayOf(FINDING), summary: STR,
 })
+const FRESH_LAWLIET_SCHEMA = object(PANEL_REVIEW_SCHEMA.required, { ...PANEL_REVIEW_SCHEMA.properties, intent_mismatch: LAWLIET_SCHEMA.properties.intent_mismatch })
 const PANEL_VOTE_SCHEMA = object(['scope_id', 'end_id', 'votes'], {
   scope_id: SCOPE_ID, end_id: END_ID,
   votes: arrayOf(object(['id', 'vote', 'reason'], {
@@ -629,13 +672,28 @@ function lawlietPrompt(round, scope, previous, files) {
   ].filter(Boolean).join('\n\n')
 }
 
-function lensPrompt(lens, scope, previous, files) {
+function lensPrompt(lens, scope, previous, files, angle) {
   return [
     `Phase 4 panel review. Your lens: ${LENSES[lens].title}. Other lenses cover the other angles and Lawliet runs static analysis, so leave out style nits. Focus only on: ${LENSES[lens].focus}.`,
     scopeText(scope, previous, files),
     INTENT,
+    angle ? `Approach for this review: ${angle}` : '',
     'Report only issues you can cite at file:line after reading the code. ERROR = breaks behaviour or causes harm; WARNING = a real risk to fix before merge; INFO = suggestion. The other reviewers will cross-examine every ERROR/WARNING, so give the concrete failure scenario (inputs or state, then the wrong result). Return NEEDS_CHANGES exactly when you report an ERROR or WARNING.',
-  ].join('\n\n')
+  ].filter(Boolean).join('\n\n')
+}
+
+// A fresh reader gets the whole diff and the intent, nothing else: no preambles, no findings, no word on any other review.
+function freshLawlietPrompt(scope, angle, files) {
+  return [
+    'Review this change as a new reader. You own intent fidelity and a careful read of the callers; judge from the code and the intent alone, not from past sessions or notes.',
+    inRoot(),
+    scopeText(scope, [], files),
+    INTENT,
+    `Approach for this review: ${angle}`,
+    'Types, lint, tests and build are run separately for these exact files, so do not run them and do not report a checks field.',
+    'ERROR and WARNING findings with file:line are blocking, so return NEEDS_CHANGES whenever you report one, and keep style and nits as INFO. If you object without a finding, say in the summary exactly what is wrong. Set intent_mismatch only when the change fails the Goal or breaks a Constraint.',
+    PANEL_MODE ? 'The panel cross-examines your ERROR/WARNING findings, so state the concrete failure for each.' : '',
+  ].filter(Boolean).join('\n\n')
 }
 
 function votePrompt(voter, candidates) {
@@ -678,12 +736,17 @@ function codexPrompt(scope) {
 // agent() throws on schema failures and stalls when awaited directly; a lost agent must
 // end in a defined status, not in a crashed run.
 async function safeAgent(prompt, options) {
+  dispatched++
   try { return (await agent(prompt, options)) || null } catch (e) {
     log(`${options.label} failed: ${cap(e && e.message, 200)}`)
     return null
   }
 }
 const REVIEW_PHASE = 'Review & Verify'
+const FRESH_PHASE = 'Fresh review'
+const phaseOf = pass => (pass ? FRESH_PHASE : REVIEW_PHASE)
+// The label suffix of a fresh pass: the same round number, and the pass.
+const tag = (round, pass) => `r${round}${pass ? ` p${pass}` : ''}`
 
 // Relay agents only run a command and copy its output.
 const relay = (prompt, schema, title, label) => safeAgent(prompt, { schema, phase: title, label, model: 'sonnet', effort: 'low' })
@@ -695,11 +758,11 @@ async function runProbe(label, title, flags) {
 // The directory after the checks -> { problem, tree, changed }. Taken before Loid runs again, so
 // that files the checks write don't pass for his fix. A lost answer, or one that voids the
 // round, can be a slip in copying: ask once more, and the second answer counts.
-async function recheck(round) {
+async function recheck(round, pass) {
   if (!probe.git) return { problem: '', tree: '', changed: '' }
   let now, problem
-  for (const label of ['Probe after', 'Probe after again']) {
-    now = await relay(relayPrompt(recheckCommand()), RECHECK_SCHEMA, REVIEW_PHASE, `${label} r${round}`)
+  for (const label of pass ? ['Probe fresh', 'Probe fresh again'] : ['Probe after', 'Probe after again']) {
+    now = await relay(relayPrompt(recheckCommand()), RECHECK_SCHEMA, phaseOf(pass), `${label} ${tag(round, pass)}`)
     problem = replyProblem(now) || (now.root_id !== probe.root_id ? `${probe.root} was replaced during the round` : !OBJECT_ID.test(now.tree || '') || !OBJECT_ID.test(now.reviewed_id || '') ? 'the probe output is incomplete' : '')
     if (!problem && now.reviewed_id === probe.reviewed_id) return { problem, tree: now.tree, changed: '' }
   }
@@ -714,7 +777,7 @@ function noteProbe(p) {
   if (list(p.unreadable).length) caveats.add(`the diff can't show the content of: ${cap(list(p.unreadable).join(', '), 500)}`)
 }
 
-const onPanel = (prompt, schema, label, effort) => safeAgent(prompt, { agentType: 'agent-flow:Panelist', schema, phase: REVIEW_PHASE, label, ...(effort ? { effort } : {}) })
+const onPanel = (prompt, schema, label, effort, pass) => safeAgent(prompt, { agentType: 'agent-flow:Panelist', schema, phase: phaseOf(pass), label, ...(effort ? { effort } : {}) })
 
 // Paths arrive as ./src/a, src/a or <root>/src/a; one spelling keeps citations comparable.
 function normalizeFinding(f, source) {
@@ -776,26 +839,86 @@ function readCodex(reply, round) {
 }
 
 // Cross-examine the candidates; returns the adopted findings and records the rejected ones.
-async function vote(candidates, round) {
+async function vote(candidates, round, pass) {
   const voters = VOTERS.filter(v => candidates.some(c => !c.authors.includes(v)))
-  const replies = await parallel(voters.map(v => () => onPanel(votePrompt(v, candidates.filter(c => !c.authors.includes(v))), PANEL_VOTE_SCHEMA, `Vote ${v} r${round}`, 'low')))
+  const replies = await parallel(voters.map(v => () => onPanel(votePrompt(v, candidates.filter(c => !c.authors.includes(v))), PANEL_VOTE_SCHEMA, `${pass ? 'Fresh vote' : 'Vote'} ${v} ${tag(round, pass)}`, 'low', pass)))
   const ballots = new Map()
   voters.forEach((v, i) => {
     const problem = !replies[i] ? 'cross-examination vote failed' : scopeMismatch(replies[i], fullScope()) && 'cross-examination vote used another diff'
-    if (problem) degraded.push(`round ${round}: ${v} — ${problem}`)
+    if (problem) degraded.push(`round ${round}: ${v} — ${pass ? `fresh pass ${pass}: ` : ''}${problem}`)
     else ballots.set(v, replies[i])
   })
   const adopted = []
   for (const c of candidates) {
     const result = adjudicate(c, ballots, VOTERS)
     const skipped = result.silent.filter(v => ballots.has(v))
-    if (skipped.length) degraded.push(`round ${round}: no vote on ${c.id} (${citation(c)}) from ${skipped.join(', ')}`)
+    if (skipped.length) degraded.push(`round ${round}: no vote on ${c.id} (${citation(c)}) from ${skipped.join(', ')}${pass ? ` in fresh pass ${pass}` : ''}`)
     const notes = result.cast.filter(x => x.vote === 'MODIFY').map(x => `${x.voter}: ${x.reason}`)
     if (result.adopted) adopted.push({ severity: c.severity, file: c.file, line: c.line, issue: notes.length ? `${c.issue} (panel notes — ${notes.join('; ')})` : c.issue, source: c.source })
-    else panelRejected.push({ round, severity: c.severity, file: c.file, line: c.line, issue: cap(c.issue, 1000), authors: c.authors, rule: result.rule, votes: result.cast })
+    else panelRejected.push({ round, ...(pass ? { pass } : {}), severity: c.severity, file: c.file, line: c.line, issue: cap(c.issue, 1000), authors: c.authors, rule: result.rule, votes: result.cast })
   }
   if (candidates.length) log(`Panel round ${round}: ${adopted.length} adopted of ${candidates.length} finding(s)`)
   return adopted
+}
+
+// ---------- fresh re-review ----------
+// New reviewers read the whole diff. They are told nothing about earlier findings, rejections or reviews, so one
+// that missed something before has no reason to miss it again. Lawliet only reviews: the checks are already there.
+const emptyObjection = reply => (reply.verdict !== 'APPROVED' && !list(reply.findings).some(isBlocking) ? `NEEDS_CHANGES without a blocking finding: ${cap(reply.summary, 200)}` : '')
+
+// One reviewer of a fresh pass. A lost or invalid answer gets one more attempt; both attempts' findings count.
+async function askFresh(who, round, pass, angle, files) {
+  const scope = fullScope()
+  const lawliet = who === 'lawliet'
+  const ask = label => (lawliet
+    ? safeAgent(freshLawlietPrompt(scope, angle, files), { agentType: 'agent-flow:Lawliet', schema: FRESH_LAWLIET_SCHEMA, phase: FRESH_PHASE, label })
+    : onPanel(lensPrompt(who, scope, [], files, angle), PANEL_REVIEW_SCHEMA, label, undefined, pass))
+  const problemOf = reply => (!reply ? 'did not answer' : scopeMismatch(reply, scope) || (lawliet ? '' : emptyObjection(reply)))
+  const first = await ask(`Fresh ${who} ${tag(round, pass)}`)
+  const problem = problemOf(first)
+  if (!problem) return { replies: [first], lost: false }
+  degraded.push(`round ${round}: ${who} — fresh pass ${pass}: ${problem}; asked once more`)
+  const second = await ask(`Fresh again ${who} ${tag(round, pass)}`)
+  const again = problemOf(second)
+  if (again) degraded.push(`round ${round}: ${who} — fresh pass ${pass}: ${again}; no valid answer`)
+  return { replies: [first, second].filter(Boolean), lost: Boolean(again) }
+}
+
+// Lawliet's fresh reply -> { findings, exempt }. An objection without file:line, or an intent mismatch, goes to Loid without a vote.
+function readFresh(reply) {
+  const objection = text(reply.intent_mismatch) || cap(uncited(reply), 1500)
+  return {
+    findings: list(reply.findings).map(f => normalizeFinding(f, 'lawliet')),
+    exempt: objection ? [{ severity: 'ERROR', file: 'intent', line: 0, issue: objection, source: 'lawliet' }] : [],
+  }
+}
+
+// One fresh pass -> { kept, lost, now, record }: what survived the vote, who gave no valid answer, the directory after the pass.
+async function freshPass(round, pass) {
+  phase(FRESH_PHASE)
+  const files = [...loidFiles]
+  const answers = await parallel(VOTERS.map((who, i) => () => askFresh(who, round, pass, angleFor(FIRST_ROUND * FRESH_NEEDED + freshPasses, i), files)))
+  const found = []
+  const exempt = []
+  const lost = []
+  VOTERS.forEach((who, i) => {
+    const answer = answers[i] || { replies: [], lost: true }
+    if (answer.lost) lost.push(who)
+    for (const reply of answer.replies) {
+      if (who !== 'lawliet') { found.push(...list(reply.findings).map(f => normalizeFinding(f, who))); continue }
+      const read = readFresh(reply)
+      found.push(...read.findings)
+      exempt.push(...read.exempt)
+    }
+  })
+  const cited = addFindings([], found)
+  advisory.push(...cited.filter(f => !isBlocking(f)))
+  const raised = cited.filter(isBlocking)
+  const reviewed = PANEL_MODE ? await vote(groupCandidates(raised), round, pass) : raised
+  const kept = addFindings([], exempt.concat(reviewed))
+  const now = await recheck(round, pass)
+  const clean = !kept.length && !lost.length && !now.changed && !now.problem
+  return { kept, lost, now, record: { pass, raised: tally(raised.concat(exempt)), kept: tally(kept), added: brief(kept), lost, clean } }
 }
 
 function recordLoidItems(loid) {
@@ -841,6 +964,7 @@ for (let round = FIRST_ROUND; ; round++) {
   const title = isFirst && !USER_EXTRA ? 'Implement' : 'Fix'
   phase(title)
   const before = probe
+  const roundStart = dispatched
   const given = toFix
   const loid = await safeAgent(loidPrompt(round, given), {
     agentType: 'agent-flow:Loid', schema: LOID_SCHEMA, phase: title, label: isFirst && !USER_EXTRA ? 'Loid: implement' : `Loid: fix round ${round}`,
@@ -874,6 +998,7 @@ for (let round = FIRST_ROUND; ; round++) {
   // ---- review and verify in parallel ----
   phase(REVIEW_PHASE)
   const files = list(loid.files).map(String)
+  for (const f of files) loidFiles.add(f)
   const scopes = {}
   for (const r of ['lawliet', 'codex', ...PANEL]) scopes[r] = scopeFor(r, fixBase)
   const [lawlietReplies, alphonse, codex, ...lenses] = await parallel([
@@ -900,12 +1025,13 @@ for (let round = FIRST_ROUND; ; round++) {
   advisory.push(...cited.filter(f => !isBlocking(f)))
   const raised = cited.filter(isBlocking)
   const reviewed = PANEL_MODE ? await vote(groupCandidates(raised), round) : raised
+  const exempt = law.flatMap(l => l.exempt)
   // Without a changed file nothing was fixed, whatever Loid reports. That holds for failed checks
   // too: one that passes now on the same code is flaky, or depends on something outside the code.
   // The second comparison covers a miscopied tree from the probe after the checks.
   const unchanged = sameTree(probe.tree, judgedTree) || (!isFirst && sameTree(probe.tree, before.tree))
   const carried = unchanged ? given : unresolved(given, loid.items)
-  const reviewOpen = addFindings(carried, law.flatMap(l => l.exempt).concat(reviewed))
+  const reviewOpen = addFindings(carried, exempt.concat(reviewed))
 
   // ---- checks ----
   const fromAlphonse = judgeReport(alphonse, probe, OWNED_GATES.alphonse)
@@ -922,18 +1048,44 @@ for (let round = FIRST_ROUND; ; round++) {
   }
 
   // ---- the directory after the checks ----
-  const now = await recheck(round)
+  const now = await recheck(round, 0)
   judgedTree = now.tree
   if (now.changed) gates = distrust(gates, GATES, 'the reviewed files changed')
   else if (probe.git && !sameTree(now.tree, probe.tree)) caveats.add('files outside the review changed while the checks ran (for example build or coverage output)')
 
   // ---- decide ----
-  const open = addFindings(reviewOpen, checkFindings(gates)).map(withId)
+  let open = addFindings(reviewOpen, checkFindings(gates)).map(withId)
   const gap = currentGap()
-  history.push({ round, lawliet: lawliet ? lawliet.verdict : 'failed', codex: codex ? codex.verdict : 'not run', alphonse: alphonse ? alphonse.overall : 'failed', open: open.length, errors: open.filter(f => f.severity === 'ERROR').length, gap })
+  const entry = {
+    round, lawliet: lawliet ? lawliet.verdict : 'failed', codex: codex ? codex.verdict : 'not run', alphonse: alphonse ? alphonse.overall : 'failed', open: open.length, errors: open.filter(f => f.severity === 'ERROR').length, gap,
+    raised: tally(raised.concat(exempt)), kept: tally(reviewed.concat(exempt)), panel_only: brief(reviewed.filter(f => f.source.split('+').every(s => PANEL.includes(s)))), agents: dispatched - roundStart, fresh: [],
+  }
+  history.push(entry)
   toFix = open
   if (!lawliet) return finish('blocked', { reason: 'Lawliet dispatch failed or was stopped', loid: loidReport })
   if (now.problem) return finish('blocked', { reason: `Cannot fingerprint the directory after the checks: ${now.problem}`, loid: loidReport })
+
+  // ---- fresh re-review: only when nothing is open and the evidence is complete ----
+  // The code may have changed since the last clean pass, so the count starts again.
+  freshClean = 0
+  let fromFresh = false
+  while (!open.length && !gap && freshClean < FRESH_NEEDED) {
+    if (!probe.git && isRelaunch) caveats.add('outside git the fresh re-review read only the files this launch edited; files edited in an earlier launch were not re-read')
+    const fresh = await freshPass(round, freshClean + 1)
+    freshPasses++
+    freshAdded += fresh.kept.length
+    entry.fresh.push(fresh.record)
+    entry.agents = dispatched - roundStart
+    judgedTree = fresh.now.tree
+    toFix = open = fresh.kept.map(withId)
+    fromFresh = open.length > 0
+    if (fresh.now.changed) gates = distrust(gates, GATES, 'the reviewed files changed')
+    if (fresh.now.problem) return finish('blocked', { reason: `Cannot fingerprint the directory after fresh pass ${fresh.record.pass}: ${fresh.now.problem}`, loid: loidReport })
+    if (open.length) break
+    if (fresh.now.changed) return finish('unverified', { reason: `no_evidence: ${gapReason('no_evidence')}. ${fresh.now.changed}`, gap: 'no_evidence', loid: loidReport })
+    if (fresh.lost.length) return finish('unverified', { reason: `no_fresh_review: ${fresh.lost.join(', ')} gave no valid answer in fresh pass ${fresh.record.pass}, even when asked again`, gap: 'no_fresh_review', loid: loidReport })
+    freshClean++
+  }
 
   if (!open.length) {
     if (gap) return finish('unverified', { reason: `${gap}: ${gapReason(gap)}${now.changed && `. ${now.changed}`}`, gap, loid: loidReport })
@@ -942,11 +1094,12 @@ for (let round = FIRST_ROUND; ; round++) {
   }
   // When Loid was given findings and changed nothing, the same request again won't help either.
   const idle = unchanged && given.length > 0
-  const step = idle ? 'stop' : nextStep({ round, limit: ROUND_LIMIT, userExtra: USER_EXTRA, extraUsed, open, previous: previousRound, panelMode: PANEL_MODE })
+  // A finding of a fresh pass never earns the extra round: it was not there when the last round shrank the list.
+  const step = idle ? 'stop' : nextStep({ round, limit: ROUND_LIMIT, userExtra: USER_EXTRA, extraUsed, open, previous: fromFresh ? null : previousRound, panelMode: PANEL_MODE })
   if (step === 'stop') {
     const why = idle ? `round ${round} changed no file, so they stay open and another round would not help. A failed check among them that passes now is flaky or depends on the environment`
       : round < ROUND_LIMIT ? 'Codex repeated the same findings and nobody else objects' : 'no fix round left'
-    return finish('capped', { reason: `${open.length} open finding(s); ${why}`, loid: loidReport })
+    return finish('capped', { reason: `${open.length} open finding(s)${fromFresh ? ' (found by a fresh re-review pass)' : ''}; ${why}`, loid: loidReport })
   }
   if (step === 'extra') { extraUsed = true; log('Round cap reached but ERRORs dropped; allowing one extra round') }
   previousRound = { open }

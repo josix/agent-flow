@@ -12,6 +12,9 @@
 // works out what the documents require, and the script's answer is compared with it. It must
 // not use anything the script computed; a wrong rule written into both would go unseen.
 //
+// A fresh re-review pass (kinds Fresh, FreshAgain, FreshVote, FreshProbe, FreshProbe2) follows a round with nothing open and complete
+// evidence; expectation() has its own table of the passes each profile needs.
+//
 // To add an outcome: add an entry to OUTCOMES[role] with the agent's reply and its facts,
 // then name it in the models that should try it (names(role) takes all of them). To add a
 // rule: extend expectation() from the documents, then add a bug to SEEDED that breaks it.
@@ -338,6 +341,27 @@ const OUTCOMES = {
     lost: { lost: true, reply: () => null },
   },
 }
+// Fresh reviewers answer in the shape of a lens; Lawliet only adds intent_mismatch. An uncited objection is his
+// objection to Loid, but a lens that objects without a finding is lost.
+const freshWith = (findings, over = {}, ids = {}) => ctx => panelReply({ ...ctx.scopeIds, ...ids }, { verdict: findings.length ? 'NEEDS_CHANGES' : 'APPROVED', findings: findings.map(asFinding), ...over })
+OUTCOMES.Fresh = {
+  ok: { reply: freshWith([]) },
+  error: { raises: [['ERROR', 1]], reply: freshWith([['ERROR', 1]]) },
+  warning: { raises: [['WARNING', 3]], reply: freshWith([['WARNING', 3]]) },
+  twoErrors: { raises: [['ERROR', 1], ['ERROR', 2]], reply: freshWith([['ERROR', 1], ['ERROR', 2]]) },
+  info: { reply: freshWith([['INFO', 1]], { verdict: 'APPROVED' }) },
+  uncited: { facts: ctx => (ctx.name === 'lawliet' ? { open: true } : { lost: true }), reply: freshWith([], { verdict: 'NEEDS_CHANGES' }) },
+  mismatch: { only: 'lawliet', open: true, reply: freshWith([], { intent_mismatch: 'misses the goal' }) },
+  otherDiff: { lost: true, gitOnly: true, reply: freshWith([], {}, WRONG_SCOPE) },
+  otherDiffError: { lost: true, gitOnly: true, raises: [['ERROR', 2]], reply: freshWith([['ERROR', 2]], {}, WRONG_SCOPE) },
+  readInPart: { lost: true, gitOnly: true, reply: freshWith([], {}, WRONG_END) },
+  lost: { lost: true, reply: () => null },
+  threw: { lost: true, reply: () => { throw new Error('schema') } },
+}
+OUTCOMES.FreshAgain = OUTCOMES.Fresh  // the second attempt
+OUTCOMES.FreshVote = OUTCOMES.Vote
+OUTCOMES.FreshProbe = OUTCOMES.Recheck
+OUTCOMES.FreshProbe2 = OUTCOMES.Recheck
 OUTCOMES.Again = OUTCOMES.Lawliet  // his second attempt
 OUTCOMES.Recheck2 = OUTCOMES.Recheck
 // What a second attempt repairs when everyone else is fine. The code is sound in all of these.
@@ -348,6 +372,7 @@ const SLIPS = {
   Recheck: ['miscopied', 'lost', 'replaced', 'noId'],
   Codex: ['timeout', 'uncited', 'unparseable', 'lost', 'threw'],
   Lens: ['uncited', 'otherDiff', 'readInPart', 'lost'],
+  Fresh: ['otherDiff', 'readInPart', 'lost', 'threw'],
 }
 for (const [kind, slips] of Object.entries(SLIPS)) for (const n of slips) OUTCOMES[kind][n].slip = true
 
@@ -357,8 +382,11 @@ const CUT = Symbol('cut')
 const idsIn = (prompt, letter) => prompt.split(`\n- ${letter}`).slice(1).map(l => l.match(/^(\d+) (ERROR|WARNING) /)).filter(Boolean).map(m => letter + m[1])
 
 const KINDS = { 'Probe after again': 'Recheck2', 'Probe after': 'Recheck', 'Alphonse retry': 'Retry', 'Lawliet again': 'Again' }
-// 'Lens security r2' -> { kind: 'Lens', name: 'security', round: 2 }
+const FRESH_KINDS = { 'Fresh vote': 'FreshVote', 'Fresh again': 'FreshAgain', Fresh: 'Fresh', 'Probe fresh again': 'FreshProbe2', 'Probe fresh': 'FreshProbe' }
+// 'Lens security r2' -> { kind: 'Lens', name: 'security', round: 2 }; 'Fresh security r2 p1' adds fresh: 1
 function parseLabel(label, startRound) {
+  const fresh = label.match(/^(Fresh vote|Fresh again|Fresh|Probe fresh again|Probe fresh)(?: (\w+))? r(\d+) p(\d+)$/)
+  if (fresh) return { kind: FRESH_KINDS[fresh[1]], name: fresh[2] || '', round: Number(fresh[3]), fresh: Number(fresh[4]) }
   if (label === 'Probe start') return { kind: label, name: '', round: startRound }
   if (label === 'Loid: implement') return { kind: 'Loid', name: '', round: startRound }
   const m = label.match(/^(Loid|Probe after again|Probe after|Alphonse retry|Lawliet again|[A-Z][a-z]+)(?:: fix round| (\w+))? r?(\d+)$/)
@@ -385,22 +413,22 @@ async function runOnce(script, model, choose, onRound) {
   const cutOff = new Promise(resolve => { cut = resolve })
   const agent = async (prompt, options) => {
     const { args, events } = launches[launches.length - 1]
-    const { kind, name, round } = parseLabel(options.label, Number(args.start_round) || 0)
+    const { kind, name, round, fresh = 0 } = parseLabel(options.label, Number(args.start_round) || 0)
     const pass = events.filter(e => e.kind === 'Loid').length + (kind === 'Loid' ? 1 : 0)
     if (pass > 8) { cut(new Error('no end after 8 rounds')); return new Promise(() => {}) }
     if (kind === 'Loid' && onRound && launches.length + pass > 2 && !onRound({ round, prompt, launches, state: stateOf(version, written) })) { cut(CUT); return new Promise(() => {}) }
     const full = noGit || !prompt.includes(`fix-${probed}.diff`)
     const ctx = {
-      noGit, prompt, configured: model.configured || ALL, world: model.configured ? { configured: model.configured } : {},
+      noGit, prompt, name, configured: model.configured || ALL, world: model.configured ? { configured: model.configured } : {},
       scopeIds: noGit ? { scope_id: '', end_id: '' } : idsOf(probed, !full),
-      ids: kind === 'Vote' ? idsIn(prompt, 'F') : kind === 'Loid' ? idsIn(prompt, 'B') : [],
+      ids: kind === 'Vote' || kind === 'FreshVote' ? idsIn(prompt, 'F') : kind === 'Loid' ? idsIn(prompt, 'B') : [],
       gates: kind === 'Retry' ? Object.keys(ALL).filter(g => prompt.split('\n')[0].includes(`${g} (`)) : ['tests', 'build'],
     }
     const table = OUTCOMES[kind]
     const slipped = model.slips && launches.some(l => l.events.filter(e => e.fact.slip).length >= model.slips)
-    const names = ((!slipped && model.outcomes[kind]) || [kind === 'Vote' ? 'accept' : 'ok']).filter(n => {
+    const names = ((!slipped && model.outcomes[kind]) || [kind === 'Vote' || kind === 'FreshVote' ? 'accept' : 'ok']).filter(n => {
       const o = table[n]
-      return !(o.needsFindings && !ctx.ids.length) && !(o.gitOnly && noGit) && !(o.relaunchOnly && launches.length < 2)
+      return !(o.needsFindings && !ctx.ids.length) && !(o.only && o.only !== name) && !(o.gitOnly && noGit) && !(o.relaunchOnly && launches.length < 2)
         && !(o.testsFirst && ctx.gates[0] !== 'tests') && !(o.needsForeign && ctx.gates.length === 4)
     })
     const outcome = choose(names)
@@ -411,8 +439,8 @@ async function runOnce(script, model, choose, onRound) {
     if (fact.writes) written++
     const state = stateOf(version, written)
     if (kind.startsWith('Probe')) probed = state
-    ctx.v = kind.startsWith('Probe') || kind.startsWith('Recheck') ? state : probed
-    events.push({ kind, name, round, pass, outcome, fact, full, state, noGit, asked: kind === 'Retry' ? ctx.gates : [], prompt, options })
+    ctx.v = kind.startsWith('Probe') || kind.startsWith('Recheck') || kind.startsWith('FreshProbe') ? state : probed
+    events.push({ kind, name, round, fresh, pass, outcome, fact, full, state, noGit, asked: kind === 'Retry' ? ctx.gates : [], prompt, options })
     return fact.reply(ctx)
   }
   let args = model.args
@@ -464,13 +492,22 @@ const counts = e => !e.fact.lost && !e.fact.held  // a review that someone can r
 const statesOf = (events, kind) => events.filter(e => e.kind === kind && !e.fact.ends).map(e => e.state)
 // The answer about the directory after the checks that counts: { state, lost, stale }. A second one
 // is needed when the first says nothing or that reviewed files changed.
-function settled(round) {
-  const answers = round.filter(e => e.kind.startsWith('Recheck'))
-  const reviewed = statesOf(round, 'Probe')[0]
+function settled(round) { return settledAfter(round.filter(e => e.kind.startsWith('Recheck')), statesOf(round, 'Probe')[0]) }
+// The same for the probe after a fresh pass: its answers and the state that was reviewed.
+const freshSettled = (round, pass) => settledAfter(round.filter(e => e.fresh === pass && e.kind.startsWith('FreshProbe')), statesOf(round, 'Probe')[0])
+function settledAfter(answers, reviewed) {
   const read = e => ({ state: e.state, lost: Boolean(e.fact.unusable), stale: Boolean(e.fact.miscopied) || versionOf(e.state) !== versionOf(reviewed) })
   return { ...(answers.length ? read(answers[answers.length - 1]) : {}), asked: answers.length, again: answers.length > 0 && (read(answers[0]).lost || read(answers[0]).stale) }
 }
-const judgedIn = events => { const last = [...new Set(events.map(e => e.pass))].map(p => settled(events.filter(e => e.pass === p))).filter(x => x.asked && !x.lost).pop(); return last && last.state }
+// The state in which the findings were last judged: after the checks of a round or after one of its fresh passes.
+const judgedIn = events => {
+  const answers = [...new Set(events.map(e => e.pass))].flatMap(p => {
+    const round = events.filter(e => e.pass === p)
+    return [settled(round), ...[...new Set(round.filter(e => e.fresh).map(e => e.fresh))].map(f => freshSettled(round, f))]
+  })
+  const last = answers.filter(x => x.asked && !x.lost).pop()
+  return last && last.state
+}
 // Whose valid reviews of earlier passes cover everything up to this state.
 const coveredAt = (events, state) => new Set(events.filter(e => isReview(e) && counts(e) && state !== undefined && events.some(p => p.kind === 'Probe' && p.pass === e.pass && p.state === state)).map(reviewerOf))
 // What the past can still influence besides the open findings: who has read everything, and
@@ -484,6 +521,8 @@ function pastOf(launches, state) {
 
 // ---------- what the documents require ----------
 const FIX_ROUNDS = { fast: 1, standard: 2, thorough: 3 }
+// The clean fresh passes in a row that a profile needs. Written down here, apart from the script.
+const FRESH_REQUIRED = { fast: 0, standard: 1, thorough: 2 }
 const OWNER = { tests: 'Alphonse', build: 'Alphonse', types: 'Lawliet', lint: 'Lawliet' }
 
 // Findings of the model: { id, line, authors, severity }. The same id is the same finding, and
@@ -496,13 +535,15 @@ const nameOf = f => `${f.line} ${[...f.authors].sort().join('+')}`
 const fromCodex = f => f.authors.join() === 'codex'
 
 // The findings one round leaves standing after the panel's vote.
-function standing(round, panel) {
+const NORMAL_KINDS = { review: isReview, vote: 'Vote' }
+const FRESH_REVIEW = e => e.kind === 'Fresh' || e.kind === 'FreshAgain'
+function standing(round, panel, kinds = NORMAL_KINDS) {
   const raised = new Map()
   // The panel judges everything about one line as one finding; without it the words decide.
-  for (const e of round.filter(isReview)) for (const [severity, line, words = `${severity} at ${line}`] of e.fact.raises) addTo(raised, { id: panel.length ? line : `${line} ${words}`, line, severity, authors: [reviewerOf(e)] })
+  for (const e of round.filter(kinds.review)) for (const [severity, line, words = `${severity} at ${line}`] of e.fact.raises) addTo(raised, { id: panel.length ? line : `${line} ${words}`, line, severity, authors: [reviewerOf(e)] })
   return [...raised.values()].filter(f => {
     const voters = panel.length ? ['lawliet', ...panel].filter(v => !f.authors.includes(v)) : []
-    const rejects = round.filter(e => e.kind === 'Vote' && voters.includes(e.name) && e.fact.rejects).length
+    const rejects = round.filter(e => e.kind === kinds.vote && voters.includes(e.name) && e.fact.rejects).length
     const size = voters.length + f.authors.length - 1  // each further author is a vote to keep it
     return !(f.severity === 'ERROR' ? rejects > size / 2 : rejects > 0 && rejects >= size / 2)
   }).map(f => (panel.length ? { ...f, id: nameOf(f) } : f))
@@ -530,13 +571,45 @@ function gapOf(gates, reviewGap) {
   return !gatesIn(gates, 'pass').length ? 'nothing_configured' : reviewGap
 }
 
+// The fresh passes after a round with nothing open and complete evidence, until enough in a row are clean.
+// Returns { status, gap } when the launch ends, or { open }: what the passes found.
+function freshRun(round, panel, git, need, at) {
+  const who = ['lawliet', ...panel]
+  at.clean = 0
+  for (let p = 1; at.clean < need; p++) {
+    const ev = round.filter(e => e.fresh === p)
+    const attempts = w => ev.filter(e => FRESH_REVIEW(e) && e.name === w)
+    if (who.some(w => !attempts(w).length)) return { status: 'a fresh pass by every reviewer' }
+    const lost = who.filter(w => attempts(w).pop().fact.lost)
+    const kept = new Map()
+    standing(ev, panel, { review: FRESH_REVIEW, vote: 'FreshVote' }).forEach(f => addTo(kept, f))
+    if (ev.some(e => e.fact.open)) addTo(kept, { id: 'intent', line: 'intent', severity: 'ERROR', authors: ['lawliet'] })
+    const after = git ? freshSettled(round, p) : { asked: 0 }
+    if (git && !after.asked) return { status: 'a probe after the fresh pass' }
+    const open = [...kept.values()]
+    at.open = open
+    const doubt = git && (after.lost || after.stale)
+    at.fresh.passes++
+    at.fresh.added += open.length
+    at.freshLog.push({ round: at.round, pass: p, kept: open, lost, clean: !open.length && !lost.length && !doubt })
+    at.judged = !git || after.lost ? undefined : after.state
+    if (doubt) for (const g of Object.keys(ALL)) if (!isBad(at.gates[g])) at.gates[g] = 'none'
+    if (git && after.lost) return { status: 'blocked' }
+    if (open.length) return { open }
+    if (doubt) return { status: 'unverified', gap: 'no_evidence' }
+    if (lost.length) return { status: 'unverified', gap: 'no_fresh_review' }
+    at.clean++
+  }
+  return { open: [] }
+}
+
 // Replays one launch on the facts alone. open: what was open before it; judged: the state in
 // which that was judged, if the launch was told; returns what the launch must report.
 function expectation({ args, events }, open, judged) {
   const panel = args.panel || []
   const first = (Number(args.start_round) || 0) + (args.extra_round ? 1 : 0)
   const limit = args.extra_round ? first : FIX_ROUNDS[args.profile]
-  const at = { status: '', open, gates: null, gap: '', round: first, retries: [], reviewGap: 'no_review', judged }
+  const at = { status: '', open, gates: null, gap: '', round: first, retries: [], reviewGap: 'no_review', judged, fresh: { needed: FRESH_REQUIRED[args.profile], passes: 0, added: 0 }, freshLog: [] }
   const begin = events[0]
   if (begin.fact.ends) return { ...at, status: 'blocked', round: Number(args.start_round) || 0 }
   const git = !begin.noGit
@@ -551,7 +624,8 @@ function expectation({ args, events }, open, judged) {
   for (let i = 0; ; i++) {
     at.round = first + i
     if (i >= passes) return { ...at, status: `another round (${at.round})` }
-    const round = events.filter(e => e.pass === i + 1)
+    const whole = events.filter(e => e.pass === i + 1)
+    const round = whole.filter(e => !e.fresh)   // the round itself; its fresh passes come after the decision
     const loid = round[0]
     if (i) at.gates = null
     if (loid.fact.ends) return { ...at, status: loid.fact.ends }
@@ -585,7 +659,15 @@ function expectation({ args, events }, open, judged) {
     at.judged = !git || after.lost ? undefined : after.state
     if (gone || (git && after.lost)) return { ...at, status: 'blocked' }
     at.gap = gapOf(at.gates, at.reviewGap)
-    if (!now.size) return { ...at, status: at.gap ? 'unverified' : 'complete' }
+    let fromFresh = false
+    if (!now.size) {
+      if (at.gap) return { ...at, status: 'unverified' }
+      const out = freshRun(whole, panel, git, FRESH_REQUIRED[args.profile], at)
+      if (out.status) return { ...at, ...out }
+      if (!out.open.length) return { ...at, status: 'complete' }
+      at.open = out.open
+      fromFresh = true
+    }
 
     const cites = list => [...new Set(list.map(f => f.line))].sort().join()
     const onlyCodex = list => list.every(fromCodex)
@@ -593,7 +675,8 @@ function expectation({ args, events }, open, judged) {
     if (unchanged && given) return { ...at, status: 'capped' }  // asking Loid again won't help
     if (!panel.length && previous && onlyCodex(at.open) && onlyCodex(previous) && cites(at.open) === cites(previous)) return { ...at, status: 'capped' }
     if (at.round >= limit) {
-      const progress = previous && errors(at.open) > 0 && errors(at.open) < errors(previous)
+      // What a fresh pass found was not there when the list last shrank, so it never earns the extra round.
+      const progress = !fromFresh && previous && errors(at.open) > 0 && errors(at.open) < errors(previous)
       if (!progress || extra || args.extra_round) return { ...at, status: 'capped' }
       extra = true
     }
@@ -621,7 +704,7 @@ function violations({ launches, error }, model) {
   launches.forEach((launch, i) => {
     const need = (ok, why) => { if (!ok) out.push(launches.length > 1 ? `launch ${i + 1}: ${why}` : why) }
     const { args, events, result } = launch
-    for (const k of ['reason', 'caveats', 'open_findings', 'codex_only', 'review_degraded', 'loid_incomplete', 'rounds_used', 'review_base', 'withheld_id', 'root', 'tree', 'files_path', 'checks', 'panel', 'history']) need(k in result, `the result lacks ${k}`)
+    for (const k of ['reason', 'caveats', 'open_findings', 'codex_only', 'review_degraded', 'loid_incomplete', 'rounds_used', 'review_base', 'withheld_id', 'root', 'tree', 'files_path', 'checks', 'panel', 'agents', 'fresh', 'history']) need(k in result, `the result lacks ${k}`)
     if (!STATUSES.includes(result.status)) return need(false, `undefined status ${result.status}`)
     const want = expectation(launch, open, args.prior_tree ? judged : undefined)
     open = want.open
@@ -646,7 +729,7 @@ function violations({ launches, error }, model) {
     const notes = result.review_degraded
     const mentions = (who, round) => notes.some(d => d.includes(who) && (round === undefined || d.startsWith(`round ${round}:`)))
     const requested = ['lawliet', ...panel, 'alphonse', ...(args.codex ? ['codex'] : [])]
-    for (const who of requested) need(events.some(e => reviewerOf(e) === who && e.kind !== 'Vote' && !e.fact.lost) || mentions(who), `${who} neither reviewed nor is in review_degraded`)
+    for (const who of requested) need(events.some(e => reviewerOf(e) === who && e.kind !== 'Vote' && !e.fresh && !e.fact.lost) || mentions(who), `${who} neither reviewed nor is in review_degraded`)
     for (const e of events) if ((e.fact.lost || e.fact.held) && e.kind !== 'Retry') need(mentions(reviewerOf(e), e.round), `the lost ${e.kind} of ${reviewerOf(e)} is not reported`)
     if (args.codex_requested && !args.codex) need(mentions('requested, not run'), 'a requested Codex review was dropped silently')
     for (const e of events.filter(isReview)) {
@@ -656,7 +739,7 @@ function violations({ launches, error }, model) {
       need(e.full === wantsFull, `${reviewerOf(e)} got ${e.full ? 'the whole change' : 'only the fix diff'} in pass ${e.pass}`)
     }
     for (const who of requested) {
-      const sawAll = events.some(e => reviewerOf(e) === who && e.kind !== 'Vote' && (e.full || who === 'alphonse') && counts(e))
+      const sawAll = events.some(e => reviewerOf(e) === who && e.kind !== 'Vote' && !e.fresh && (e.full || who === 'alphonse') && counts(e))
       if (sawAll) need(!notes.some(d => d.includes(`${who} — did not run (escalation)`) || d.includes(`${who} — did not run (blocked)`)), `${who} reviewed the whole change but is still reported as not run`)
     }
     for (const first of events.filter(e => e.kind === 'Lawliet')) {
@@ -684,11 +767,58 @@ function violations({ launches, error }, model) {
     need(result.caveats.some(c => c.includes('test count not reported')) === uncounted, 'the caveat about a missing test count is wrong')
     for (const e of events) {
       need(!/`git diff [0-9a-f<]/.test(e.prompt), `${e.kind} is told to diff against a tree`)
-      if (e.kind === 'Lens' || e.kind === 'Vote') need(e.options.agentType === 'agent-flow:Panelist', `${e.kind} does not run as Panelist`)
+      if (e.kind === 'Lens' || e.kind === 'Vote' || e.kind === 'FreshVote' || (FRESH_REVIEW(e) && e.name !== 'lawliet')) need(e.options.agentType === 'agent-flow:Panelist', `${e.kind} does not run as Panelist`)
+      if (FRESH_REVIEW(e) && e.name === 'lawliet') need(e.options.agentType === 'agent-flow:Lawliet', 'a fresh Lawliet does not run as Lawliet')
     }
+    telemetry(launch, want, args, need)
     return undefined
   })
   return out
+}
+
+// What each round reported about its reviewers and the fresh passes, against what the facts say.
+function telemetry({ events, result }, want, args, need) {
+  const panel = args.panel || []
+  const firstRound = (Number(args.start_round) || 0) + (args.extra_round ? 1 : 0)
+  need(result.agents === events.length, `agents is ${result.agents} for ${events.length} dispatch(es)`)
+  const count = n => (n > 5 ? 6 : n)
+  for (const h of result.history) {
+    const round = events.filter(e => e.pass === h.round - firstRound + 1)
+    const only = standing(round, panel).filter(f => f.authors.every(a => panel.includes(a))).length
+    need(h.panel_only.length === count(only), `round ${h.round} reports ${h.panel_only.length} panel-only entries for ${only} finding(s)`)
+  }
+  // Fresh passes: the required number, who ran, and what each pass reported.
+  const needed = FRESH_REQUIRED[args.profile]
+  need(needed ? Boolean(result.fresh) && result.fresh.needed === needed : result.fresh === null, `fresh is ${JSON.stringify(result.fresh)} in ${args.profile}`)
+  if (needed && result.fresh) {
+    need(result.fresh.passes === want.fresh.passes && result.fresh.added === want.fresh.added, `fresh reports ${result.fresh.passes} pass(es) with ${result.fresh.added} added, not ${want.fresh.passes} with ${want.fresh.added}`)
+    need(result.status !== 'complete' || result.fresh.clean === needed, `complete after ${result.fresh.clean} clean pass(es), ${needed} needed`)
+  }
+  const key = e => `${e.round}.${e.fresh}`
+  need(sameSet(events.filter(e => e.kind === 'Fresh').map(key), want.freshLog.map(x => `${x.round}.${x.pass}`)) === '', `fresh passes ran at ${[...new Set(events.filter(e => e.kind === 'Fresh').map(key))].sort()} instead of ${want.freshLog.map(x => `${x.round}.${x.pass}`)}`)
+  const hasFresh = events.some(e => e.fresh)
+  need(!hasFresh || !args.profile || FRESH_REQUIRED[args.profile] > 0, 'a fresh pass ran in a profile that needs none')
+  for (const e of events.filter(x => x.kind === 'Fresh')) {
+    const again = events.filter(x => x.kind === 'FreshAgain' && key(x) === key(e) && x.name === e.name).length
+    need(again === (e.fact.lost ? 1 : 0), `${e.name} was asked ${again} more time(s) in fresh pass ${e.fresh}`)
+  }
+  for (const e of events.filter(FRESH_REVIEW)) {
+    need(e.full && (e.noGit || e.prompt.includes('full-')), `${e.name} did not get the whole diff in fresh pass ${e.fresh}`)
+    need(!/(ERROR|WARNING) at \d|\bB\d+\b|earlier|fix round|re-review|already|previous/i.test(e.prompt), `${e.name} was told about earlier work in fresh pass ${e.fresh}`)
+  }
+  need(!events[0].noGit || !events.some(e => e.kind.startsWith('FreshProbe')), 'a probe ran after a fresh pass outside git')
+  for (const x of want.freshLog) {
+    const round = events.filter(e => e.pass === x.round - firstRound + 1)
+    const probes = freshSettled(round, x.pass)
+    need(probes.asked === (probes.asked ? (probes.again ? 2 : 1) : 0), `the probe after fresh pass ${x.pass} ran ${probes.asked} time(s)`)
+    const record = (result.history.find(h => h.round === x.round) || { fresh: [] }).fresh[x.pass - 1]
+    need(Boolean(record), `history has no record of fresh pass ${x.pass} of round ${x.round}`)
+    if (!record) continue
+    const kept = {}
+    for (const f of x.kept) for (const a of f.authors) kept[a] = (kept[a] || 0) + 1
+    const entries = o => Object.entries(o).sort().join(';')
+    need(record.clean === x.clean && record.lost.join() === x.lost.join() && entries(record.kept) === entries(kept) && record.added.length === count(x.kept.length), `the record of fresh pass ${x.pass} says ${JSON.stringify(record)} for ${JSON.stringify({ kept, lost: x.lost, clean: x.clean })}`)
+  }
 }
 
 // In the same context, a worse outcome of one role must never turn a run complete. The order
@@ -697,9 +827,9 @@ function violations({ launches, error }, model) {
 const GOODNESS = ['fail', 'old', 'env', 'missing', 'none', 'skip', 'pass']
 function isBetter(kind, x, y) {
   if (x === y || x.ends || y.ends) return false
-  if (kind === 'Vote') return Boolean(x.rejects) && !y.rejects  // a vote that doesn't count helps no more than a rejection
+  if (kind === 'Vote' || kind === 'FreshVote') return Boolean(x.rejects) && !y.rejects  // a vote that doesn't count helps no more than a rejection
   if (x.lost || y.lost) return false
-  if (kind.startsWith('Recheck')) return Boolean(y.edits || y.miscopied) && !x.edits && !x.miscopied && !x.unusable
+  if (kind.startsWith('Recheck') || kind.startsWith('FreshProbe')) return Boolean(y.edits || y.miscopied) && !x.edits && !x.miscopied && !x.unusable
   if (kind === 'Loid') return Boolean(x.edits && !x.skips && !x.leaves && (!y.edits || y.skips))
   const counts = g => kind === 'Retry' || OWNER[g] === (kind === 'Again' ? 'Lawliet' : kind)
   const good = (f, g) => GOODNESS.indexOf(f.gates[g] && (counts(g) || isBad(f.gates[g])) ? f.gates[g] : 'pass')
@@ -727,10 +857,10 @@ function checkMonotonicity(results) {
   return { compared }
 }
 const keyOf = steps => steps.map(s => s.join('=')).join(' ')
-const stepsOf = events => events.map(e => [`${[e.kind, e.name].filter(Boolean).join(' ')} r${e.round}`, e.outcome])
+const stepsOf = events => events.map(e => [`${[e.kind, e.name].filter(Boolean).join(' ')} r${e.round}${e.fresh ? ` p${e.fresh}` : ''}`, e.outcome])
 // The facts of an outcome and of its alternatives, in the context of this event.
 function factsOf(e, model) {
-  const ctx = { gates: e.kind === 'Retry' ? e.asked : ['tests', 'build'], configured: model.configured || ALL }
+  const ctx = { name: e.name, gates: e.kind === 'Retry' ? e.asked : ['tests', 'build'], configured: model.configured || ALL }
   const resolve = o => ({ gates: {}, raises: [], ...o, ...(o.facts ? o.facts(ctx) : {}) })
   return { kind: e.kind, fact: e.fact, alternatives: (model.outcomes[e.kind] || []).filter(n => n !== e.outcome).map(n => [n, resolve(OUTCOMES[e.kind][n])]) }
 }
@@ -742,12 +872,14 @@ const PRIOR = [{ severity: 'ERROR', file: 'src/a.ts', line: 30, issue: 'left ove
 const TEXT_PRIOR = 'the retry loop never ends'
 const SOME_RETRIES = ['ok', 'fail', 'wrongRoot', 'toolMissing', 'lost']
 const ONE_ROUND = { extra_round: true, start_round: 0 }
+// With extra_round the profile doesn't change the cap, so these models stay as they were by needing no fresh pass.
+const ONE_ROUND_FAST = { ...ONE_ROUND, profile: 'fast' }
 
 const AGAIN = ['ok', 'error', 'otherDiff', 'lost']
 
 // Cheap models first, so that most seeded bugs are found early.
 const MODELS = [
-  { name: 'small: bad news from everyone', single: true, args: launch(ONE_ROUND),
+  { name: 'small: bad news from everyone', single: true, args: launch(ONE_ROUND_FAST),
     outcomes: { 'Probe start': ['ok', 'lost'], Lawliet: ['ok', 'env', 'toolMissing', 'oldFailure'], Alphonse: ['ok', 'wrongRoot', 'notRun', 'env'], Retry: ['ok', 'foreignTool', 'foreignEnv', 'foreignFail'] } },
   { name: 'small: a lost reviewer, two rounds', args: launch({ codex: true }), outcomes: { Lawliet: ['ok', 'error', 'lost'], Codex: ['ok', 'error', 'otherLine', 'lost', 'blockedInfoOnly'] } },
   ...[[], ['security']].map(panel => ({ name: `small: one mistake${panel.length ? ', panel' : ''}`, args: launch({ panel, codex: true, profile: 'fast' }), slips: 1,
@@ -762,14 +894,23 @@ const MODELS = [
   { name: 'probes and Loid', compose: true, args: launch({ codex: true, panel: ['security'], prior_findings: PRIOR, prior_tree: treeOf(0) }),
     outcomes: { 'Probe start': names('Probe start'), Probe: names('Probe'), Recheck: ['ok', 'changed', 'lost'], Recheck2: ['ok', 'lost'], Loid: names('Loid'), Lawliet: ['ok', 'lost'], Alphonse: ['ok', 'fail', 'wrongRoot'], Retry: ['ok', 'wrongRoot'] } },
   { name: 'first launch, Loid', args: launch({ profile: 'fast' }), outcomes: { Loid: names('Loid'), Lawliet: ['ok', 'error'] } },
-  { name: 'one round, Lawliet asked again', single: true, args: launch(ONE_ROUND),
+  { name: 'one round, Lawliet asked again', single: true, args: launch(ONE_ROUND_FAST),
     outcomes: { Lawliet: ['ok', 'otherDiff', 'readInPart', 'otherDiffError', 'otherDiffMismatch', 'otherDiffLint', 'otherDiffNotRun', 'otherDiffUncited', 'wrongRootFailed'], Again: names('Lawliet', 'foreignPass'), Alphonse: ['ok', 'fail', 'notRun', 'contradiction'], Retry: ['ok', 'fail'] } },
-  { name: 'one round, project without checks', single: true, configured: { tests: false, types: false, lint: false, build: false }, args: launch(ONE_ROUND),
+  { name: 'one round, project without checks', single: true, configured: { tests: false, types: false, lint: false, build: false }, args: launch(ONE_ROUND_FAST),
     outcomes: { Lawliet: names('Lawliet', 'threw', 'twoErrors', 'noTarget', 'wrongRootPath', 'staleBefore'), Alphonse: names('Alphonse', 'threw', 'noTarget', 'wrongRootPath', 'staleBefore'), Retry: ['ok', 'nothingConfigured', 'notConfigured', 'fail', 'lost'], Again: ['ok'] } },
-  { name: 'one round, panel of one', single: true, args: launch({ panel: ['security'], codex: true, ...ONE_ROUND }),
+  { name: 'one round, panel of one', single: true, args: launch({ panel: ['security'], codex: true, ...ONE_ROUND_FAST }),
     outcomes: { Lawliet: ['ok', 'error', 'warning', 'twoErrors', 'mismatch', 'otherDiffError', 'fail'], Alphonse: ['ok', 'fail', 'oldFailure', 'wrongRoot'], Codex: ['ok', 'error', 'warning', 'timeout'], Lens: names('Lens'), Vote: names('Vote'), Again: ['ok', 'error'], Retry: ['ok', 'lost'] } },
-  { name: 'one round, panel of three', single: true, args: launch({ panel: ['correctness', 'security', 'tests'], ...ONE_ROUND }),
+  { name: 'one round, panel of three', single: true, args: launch({ panel: ['correctness', 'security', 'tests'], ...ONE_ROUND_FAST }),
     outcomes: { Lawliet: ['ok', 'error', 'warning'], Lens: ['ok', 'error', 'warning', 'lost'], Vote: ['accept', 'reject', 'lost'], Alphonse: ['ok', 'fail'] } },
+  // The fresh re-review: every outcome of one pass, then passes composed over several rounds.
+  { name: 'rounds, standard, panel of one, fresh passes', compose: true, args: launch({ profile: 'standard', panel: ['security'] }),
+    outcomes: { Fresh: ['ok', 'error', 'warning', 'lost', 'uncited', 'mismatch', 'otherDiffError'], FreshAgain: ['ok', 'lost'], FreshVote: ['accept', 'reject'] } },
+  { name: 'rounds, standard, fresh findings and the extra round', compose: true, args: launch({ profile: 'standard' }),
+    outcomes: { Lawliet: ['ok', 'error', 'twoErrors'], Fresh: ['ok', 'error', 'twoErrors'] } },
+  { name: 'rounds, thorough, fresh passes, no panel', compose: true, args: launch({ profile: 'thorough' }),
+    outcomes: { Loid: ['ok', 'skipped'], Fresh: ['ok', 'error', 'lost'], FreshAgain: ['ok', 'lost'] } },
+  { name: 'relaunch after capped, standard, no panel', compose: true, relaunches: 1, args: launch({ profile: 'standard' }),
+    outcomes: { Loid: ['ok', 'idle'], Lawliet: ['ok', 'error'], Fresh: ['ok', 'error'] } },
   // One fix round with wide outcome sets, then longer runs with the outcomes that steer the loop.
   { name: 'rounds, fast, Codex, no panel', compose: true, args: launch({ profile: 'fast', codex: true }),
     outcomes: { Loid: ['ok', 'idle', 'skipped', 'doneAndSkipped', 'escalation'], Lawliet: ['ok', 'error', 'twoErrors', 'warning', 'mismatch', 'otherDiff'], Again: AGAIN, Alphonse: ['ok', 'fail', 'wrongRootFailed', 'oldFailure'], Codex: ['ok', 'error', 'timeoutApproved'], Retry: ['ok', 'fail', 'wrongRoot'] } },
@@ -790,11 +931,14 @@ const MODELS = [
     outcomes: { Loid: names('Loid', 'threw'), Lawliet: ['ok', 'error', 'twoErrors', 'lost'], Alphonse: ['ok', 'fail', 'env', 'wrongRootFailed'], Retry: SOME_RETRIES } })),
   { name: 'small: findings without prior_tree', args: launch({ start_round: 1, prior_findings: PRIOR }), outcomes: { 'Probe start': names('Probe start'), Loid: ['ok', 'idle'] } },
   { name: 'relaunch with findings as text', args: launch({ start_round: 1, prior_findings: TEXT_PRIOR, prior_tree: treeOf(0) }), outcomes: { Loid: names('Loid'), Lawliet: ['ok', 'error'] } },
-  { name: 'one round, every Codex outcome', single: true, args: launch({ codex: true, ...ONE_ROUND }),
+  { name: 'one round, every Codex outcome', single: true, args: launch({ codex: true, ...ONE_ROUND_FAST }),
     outcomes: { Lawliet: ['ok', 'error', 'mismatch', 'fail', 'toolMissing', 'lost'], Alphonse: ['ok', 'fail', 'notRun', 'oldFailure'], Codex: names('Codex'), Retry: ['ok', 'fail', 'lost'] } },
-  { name: 'one round, every check outcome', single: true, args: launch(ONE_ROUND),
+  { name: 'one round, every check outcome', single: true, args: launch(ONE_ROUND_FAST),
     outcomes: { Lawliet: names('Lawliet'), Alphonse: names('Alphonse'), Retry: names('Retry'), Again: ['ok'] } },
-  { name: 'one round, every check outcome with Codex', full: true, single: true, args: launch({ codex: true, ...ONE_ROUND }),
+  // The widest model of the fresh passes goes last, so that a bug found elsewhere doesn't pay for it.
+  { name: 'one round, panel of one, every Fresh outcome', single: true, args: launch({ panel: ['security'], ...ONE_ROUND, profile: 'standard' }),
+    outcomes: { Fresh: names('Fresh'), FreshAgain: ['ok', 'error', 'otherDiff', 'lost'], FreshVote: ['accept', 'reject', 'lost'], FreshProbe: names('Recheck'), FreshProbe2: ['ok', 'lost'] } },
+  { name: 'one round, every check outcome with Codex', full: true, single: true, args: launch({ codex: true, ...ONE_ROUND_FAST }),
     outcomes: { Lawliet: names('Lawliet'), Alphonse: names('Alphonse'), Codex: ['ok', 'error', 'timeout', 'blockedInfoOnly'], Retry: names('Retry'), Again: ['ok'] } },
 ]
 
@@ -918,6 +1062,25 @@ const SEEDED = [
   ['Codex repeats keep looping', "citations(open) === citations(previous.open)) return 'stop'", "false) return 'stop'"],
   ['any two Codex findings count as a repeat', ' && citations(open) === citations(previous.open)', ''],
   ['a requested Codex review is dropped silently', 'if (A.codex_requested === true && !A.codex) {', 'if (false) {'],
+  // The fresh re-review
+  ['a clean first round completes', 'fast: 0, standard: 1,', 'fast: 0, standard: 0,'],
+  ['one fresh pass is enough in thorough', 'thorough: 2 }', 'thorough: 1 }'],
+  ['clean passes survive a fix round', '  freshClean = 0\n  let fromFresh', '  let fromFresh'],
+  ['a lost reviewer counts as a clean pass', 'if (fresh.lost.length) return', 'if (false) return'],
+  ['a lost fresh reviewer is not asked again', 'if (!problem) return { replies: [first], lost: false }', 'if (true) return { replies: [first], lost: Boolean(problem) }'],
+  ['a fresh review of another diff counts', ": scopeMismatch(reply, scope) || (lawliet", ': (lawliet'],
+  ['findings of a fresh pass are dropped', 'fresh.kept.map(withId)', '[].map(withId)'],
+  ['findings of a first, invalid fresh attempt are dropped', 'for (const reply of answer.replies) {', 'for (const reply of answer.replies.slice(-1)) {'],
+  ['a fresh objection without a citation is dropped', ' || cap(uncited(reply), 1500)', " || ''"],
+  ['files changed during a fresh pass are accepted', 'if (fresh.now.changed) return', 'if (false) return'],
+  ['good results survive files changed during a fresh pass', 'if (fresh.now.changed) gates = distrust(', 'if (false) gates = distrust('],
+  ['a lost probe after a fresh pass is ignored', 'if (fresh.now.problem) return', 'if (false) return'],
+  ['an edit during a fresh pass counts as a fix', 'judgedTree = fresh.now.tree', "judgedTree = probe.tree || ''"],
+  ['a fresh finding earns the extra round', 'previous: fromFresh ? null : previousRound', 'previous: previousRound'],
+  ['the next round compares with the findings before the fresh pass', 'previousRound = { open }', 'previousRound = { open: fromFresh ? [] : open }'],
+  ['a fresh pass reads only the fix', 'const scope = fullScope()\n  const lawliet', 'const scope = probe.git ? { path: probe.fix_diff_path, id: probe.fix_scope_id, end: probe.fix_end_id, fixOnly: true } : fullScope()\n  const lawliet'],
+  ['a fresh pass runs although evidence is missing', 'while (!open.length && !gap && freshClean', 'while (!open.length && freshClean'],
+  ['the fresh findings are not counted', 'freshAdded += fresh.kept.length', 'freshAdded += 0'],
 ]
 
 async function main() {

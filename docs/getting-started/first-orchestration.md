@@ -29,7 +29,7 @@ claude
 1. **Intent and profile.** The orchestrator restates the goal and constraints and names the profile. A task this small may run as `fast`, which skips exploration, planning and the review panel.
 2. **Riko and Senku**, unless the profile skips them. Riko reports that the directory is empty, and Senku writes a short plan.
 3. **The workflow.** Claude Code may ask you to approve it. Loid writes `fibonacci.py` and `tests/test_fibonacci.py`. Then Lawliet reviews the change while Alphonse runs the tests. `/workflows` shows the agents at work.
-4. **Fix rounds**, if a reviewer finds a problem or a test fails. This is normal.
+4. **Fix rounds**, if a reviewer finds a problem or a test fails. This is normal. When nothing is open, a `standard` run adds a fresh re-review: new reviewers read the whole change once more, and the run is complete only if they find nothing new.
 5. **The report.** It lists what changed, the test command with its result, and any caveats. The project has no linter, type checker or build, and that is fine: a check the project doesn't have isn't required.
 
 A verified run ends with:
