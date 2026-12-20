@@ -5,6 +5,46 @@ All notable changes to the Agent Flow plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-20
+
+Upgrade notes: `docs/getting-started/installation.md#upgrading-from-114`. Delete old `.claude/observability/events.db*` and `events.jsonl` files; they may contain secrets.
+
+### Breaking
+
+- `/orchestrate` ends as `complete` only when a configured check passed in the target directory on the reviewed files. An environment block, a missing tool, or failures older than the change now end the run as `unverified`
+- Options of `/orchestrate` and `--revise` of `/explain` count only before the text; `/orchestrate` options also count only when the user types them
+- `AGENT_FLOW_CODEX` in a project's settings is ignored; use `--codex` or your own environment
+- `/explain` refuses fragments with scripts, event handlers or unknown markup, so old modules may need a revision
+- `/analyze` runs only when the user types it; `/deep-dive --refresh` has no effect
+
+### Added
+
+- `workflows/explore-converge.js`: swarm exploration for audits and wide changes, with one agent per area and challenged key findings, repeated until a complete round confirms nothing new or the round cap is reached
+- Panelist, an agent with only Read, Grep and Glob, runs the review lenses and votes
+- `scripts/workdir-probe.sh` writes the one diff every reviewer reads and fingerprints the directory before and after the checks
+- Optional code retrieval (`docs/guides/using-retrieval.md`), replacing graphify and the personal knowledge base
+- CI for the validator, all test suites, the manifest checks and the docs build; a model check of the review workflow; model evals for Alphonse's and Lawliet's verdicts in `evals/`
+
+### Changed
+
+- Agents load far less at start: they no longer preload skills (Speedwagon keeps one), and `orchestrate.md` is about half its former size
+- Without workflows, `/orchestrate` runs a short fallback with a reduced review and says so; the manual Phases 3-5 and the divergence cap are gone
+- The Stop hook also checks entered worktrees, commits made in the session and `*.txt` files outside `docs/`, and says when it ran out of time
+- `/explain` adds a checksum to the slug of topics with special characters or more than 40 characters
+
+### Removed
+
+- `/team-orchestrate`, the graphify server and the personal-KB integration
+- Skills `agent-behavior-constraints`, `skill-agent-mapping`, `graphify-usage` and `personal-kb-usage`
+- The live event log hooks
+- `--max-iterations`, `AGENT_FLOW_PERSONAL_KB_PATH` and `AGENT_FLOW_CODEX_INLINE_UNTRACKED`
+
+### Security
+
+- Task text, topics and agent replies no longer pass through shell quoting
+- Files with secret-like names stay out of every diff
+- The write guard resolves symlinks and covers NotebookEdit
+
 ## [1.14.0] - 2026-11-19
 
 ### Added

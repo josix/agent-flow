@@ -39,5 +39,5 @@ Problems and ideas: [GitHub Issues](https://github.com/josix/agent-flow/issues).
 
 ---
 
-**Version**: 1.14.0
+**Version**: 2.0.0
 **License**: MIT
