@@ -21,7 +21,8 @@ Pass all arguments of the first launch again, with the corrections, plus these f
 | `prior_rejected` | `panel.rejected`, or `[]` when `panel` is null |
 
 `caveats` and `advisory` have no argument. Keep those of the earlier launch and report them together with the new
-ones.
+ones. `history`, `fresh` and `agents` describe one launch, so add them up over all launches of the run. Every launch
+starts with Loid, so its count of clean fresh passes starts at 0 and the fresh reviewers read the whole change again.
 
 A finding can only be closed by a change. If nothing in the directory differs from `prior_tree` after Loid's pass, every
 prior finding stays open, also a failed check that passes now: on the same code that means a flaky test or a changed
@@ -40,7 +41,7 @@ don't replace it with a newer tree. `withheld_id` does the same for files that n
 | `escalation` | Yes, once the user has answered. Put the corrected assumptions in `intent`, and in the state file. If the approach changes, have Senku revise the plan first |
 | `capped`, and the user asked for a fix | Yes, with `extra_round: true`. It runs exactly one more fix round, which counts in `rounds_used`, and only the user can grant it. Leave `extra_round` out in every other case |
 | `capped`, otherwise | No. The cap is the answer |
-| `unverified` | Only after the cause is gone, for example when the user installed the tool. For `no_review`, one relaunch is fine. For `objection`, show the user Lawliet's words; if they agree with him, relaunch with those words as `prior_findings`. In every case set `plan` to "The change is already in the working tree. Check each item, and edit only what is missing.", so that Loid doesn't implement it twice |
+| `unverified` | Only after the cause is gone, for example when the user installed the tool. For `no_review` and `no_fresh_review`, one relaunch is fine. For `objection`, show the user Lawliet's words; if they agree with him, relaunch with those words as `prior_findings`. In every case set `plan` to "The change is already in the working tree. Check each item, and edit only what is missing.", so that Loid doesn't implement it twice |
 | `blocked` | Only with different input. With a corrected `workdir`, leave out `review_base`, `withheld_id`, `prior_tree` and `prior_findings`: they describe the other directory. If the result's `tree` is empty, start a new launch as after a stopped run, and put the open findings in `plan`. Edits Loid made in a wrong directory stay there: tell the user and let them decide |
 | stopped or errored | See below |
 

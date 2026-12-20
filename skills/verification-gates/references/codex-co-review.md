@@ -15,6 +15,8 @@ The workflow runs it through `scripts/dispatch-codex-review.sh`, in a read-only 
 reads the diff prepared by `scripts/workdir-probe.sh`, which leaves out files with secret-like names and reports only
 how many there were. The output contract and severity scale are in `templates/codex/review-rubric.md`.
 
+Codex reviews in every normal round but takes no part in a fresh re-review pass: each Codex call sends the code out again, and the pass has Lawliet and the lenses.
+
 Launch arguments: `codex` is true when it should run, and `codex_requested` when the user opted in. When only the
 second is true, the report says that a requested review didn't happen.
 
@@ -43,7 +45,7 @@ finding.
 
 Show the user the findings and ask once, with AskUserQuestion:
 
-- **Accept as is**: done with caveats. List the findings as dismissed by the user.
+- **Accept as is**: done with caveats. List the findings as dismissed by the user, and say that the fresh re-review may not have run: the run ended `capped`, and Codex takes no part in a fresh pass anyway.
 - **Fix them**: relaunch with `extra_round: true`, which allows exactly one more round, and with the fields of the
   result listed in [Relaunching the Workflow](workflow-relaunch.md#what-to-pass).
 - **Leave them open**: not done, findings listed. This is the default when nobody answers, because silence isn't

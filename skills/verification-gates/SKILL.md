@@ -53,7 +53,8 @@ failed check doesn't say which result is wrong, so none of his passes counts unt
 ## Result of a run
 
 `workflows/implement-review-verify.js` returns `complete`, `capped`, `unverified`, `escalation` or `blocked`. Only
-`complete` may be reported as verified, and only when the re-check in Phase 6 passed too. The next step for each status
+`complete` may be reported as verified, and only when the re-check in Phase 6 passed too. A `complete` run also had its
+fresh re-review: new reviewers read the whole change, and 1 pass in `standard` or 2 in a row in `thorough` found nothing new. The next step for each status
 is in the `/orchestrate` command; [failure handling](references/failure-handling.md) explains the `unverified` ones.
 
 ## Skipping a gate

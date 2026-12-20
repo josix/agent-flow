@@ -55,13 +55,14 @@ Agents look for the project's documented commands first (README, CLAUDE.md, CI c
 | `not_run` | It wasn't run | Not verified |
 | `covered` | Another agent runs it in the same round | That agent's result counts |
 
-A run is `complete` only when at least one check passed, none is missing or failed, and no review finding is open.
+A run is `complete` only when at least one check passed, none is missing or failed, no review finding is open, and the fresh re-review had enough clean passes: 1 in `standard`, 2 in a row in `thorough`. No evidence is not a pass: a fresh reviewer that gave no valid answer never counts as a clean pass.
 
 These rules keep a weak result from slipping through:
 
 - **A verdict needs a reason.** If Alphonse says `FAILED` but no check failed, none of his passes count and he runs them again. Lawliet's `NEEDS_CHANGES` without a finding stays an objection, unless one of his own checks explains it.
 - **No change, no fix.** A finding closes only if a file changed since the last review. The script takes a new fingerprint after the checks, so that a report they write doesn't look like a fix. A round in which Loid changes nothing ends the run as `capped`, because repeating it wouldn't help.
 - **A lost review is made up for.** In a fix round, a reviewer reads only what changed since the code his last valid review covered. If that review didn't count, he reads the whole change again.
+- **A second reading by new reviewers.** Once nothing is open, new reviewers read the whole change without being told what was found before, and the run waits for clean passes. A reviewer who reads only a fix, and is told not to raise anything else, can't find what the first round missed.
 - **One slip is repaired, not punished.** An agent that returned unusable evidence is asked once more: Alphonse for missing results, Lawliet for a wrong diff ID or for an objection that rests on checks from another directory. The fingerprint after the checks is repeated once too.
 - **The worse report wins.** When two reviewers raise the same finding, the higher severity counts and both are named. A question that blames only Codex appears only when nobody else raised any open finding.
 
@@ -76,6 +77,7 @@ These rules keep a weak result from slipping through:
 | `preexisting_failures` | The only failures were there before this change | Fix them separately, or ask for it in this task |
 | `no_evidence` | No usable result, even after one retry: no command, another directory, or reviewed files that changed during or after the review. The reason names those files | Run the command the report names. If the files are check output, add them to `.gitignore` |
 | `no_review` | Lawliet didn't return the IDs of the diff, even when asked again, so nothing shows that he read it | Start the review again |
+| `no_fresh_review` | A reviewer of the fresh re-review gave no valid answer, even when asked again | Start the run again once, or review the diff yourself |
 | `objection` | Lawliet returned `NEEDS_CHANGES` without a finding, and the check that seemed to explain it passes now | Read his words in the report and decide |
 | `nothing_configured` | The project has no check to run | Check the change by hand, or add a test |
 

@@ -20,7 +20,7 @@ Codex can review an `/orchestrate` change as a second model from another provide
 
 `AGENT_FLOW_CODEX` counts only when it comes from your own environment. If a settings file in the project's `.claude/` sets it, `settings.local.json` included, it is ignored and the reason is shown, because a repository must not decide that your code goes to another provider. A typed `--codex` works in every project.
 
-The first status line of every run says whether Codex is on.
+The first status line of every run says whether Codex is on. Codex reviews in the normal rounds but takes no part in a [fresh re-review](using-orchestrate.md#fresh-re-review) pass, because each call would send your code out again.
 
 `AGENT_FLOW_NO_CODEX`, set to any non-empty value before Claude Code starts, turns Codex off even when `--codex` is given.
 

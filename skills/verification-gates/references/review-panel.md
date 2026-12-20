@@ -39,9 +39,36 @@ Some things are never voted on: an intent mismatch, and failed checks. INFO find
 After a fix round, a reviewer reads only the fix if his earlier reviews counted and cover everything before it. Anyone else
 reads the whole change again. New findings go through the same vote, and votes are always cast on the whole change.
 
+## Fresh re-review
+
+When a round leaves nothing open and the evidence is complete (a missing tool or a gap ends the run as `unverified`
+instead), the run doesn't end yet. Fix rounds read only the fix, so a problem that the first round missed would
+rarely be found later. New reviewers now read the whole change:
+
+- **Who:** Lawliet and each configured lens, as new agents, in parallel. Codex takes no part. Lawliet only reviews:
+  types, lint, tests and build already ran on these files, and he gets no preambles.
+- **What they aren't told:** earlier findings, rejections, the round, or that an earlier review passed. Each reviewer gets
+  one of five angles (from the callers backwards; assume one serious bug and look for the counterexample; from the last
+  file to the first, comparing what each part promises with what it does; what is missing; data and state through
+  errors, retries and a second run). Nobody shares one within a pass, and the next pass brings each of them another one.
+- **Vote:** every ERROR or WARNING goes to the vote, also one that resembles a finding rejected before: the script
+  can't recognise those reliably, and the voters aren't told about earlier rejections. An intent mismatch or an
+  objection without `file:line` goes to Loid without a vote.
+- **Count:** a pass is clean when everyone answered validly, nothing was kept, and the reviewed files didn't change
+  during it. `standard` needs 1 clean pass, `thorough` 2 in a row, `fast` none. A kept finding goes to a fix round (or
+  ends the run `capped` when none is left) and starts the count again. It never earns the automatic extra round. A
+  reviewer that is lost or invalid after one more attempt is no clean pass: the run ends `unverified` with `gap`
+  `no_fresh_review`. If a file outside the review changed during a pass, a caveat says so: the pass counts, but nobody
+  reviewed that file.
+
 ## What the report must show
 
 - **Rejected by the review panel**: each entry of `panel.rejected` with its authors, its `rule` (for example "3 of
   4 reject") and each voter's reason, so the user can overrule the panel.
+- **Fresh re-review**: `fresh` (`needed`, `clean`, `passes`, `added`) and, per pass, `history[].fresh[]` with what it
+  `added`. Name the kept findings that only the panel raised (`history[].panel_only`) and, per reviewer, what was raised
+  against kept (`history[].raised` and `kept`). `panel_only` includes what a fresh pass found; `open`, `errors`, `gap`, `raised` and
+  `kept` of a round describe it before its fresh passes. `fresh[].angles` has the number of each reviewer's angle.
+  `history`, `fresh` and `agents` describe one launch, so add them up over a relaunch.
 - **Review degraded**: each entry of `review_degraded`. A run with a degraded review is "done with caveats", so name it in
   the first line.

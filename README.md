@@ -32,7 +32,7 @@ Options go before the task text. They are listed in the [Commands Reference](doc
 
 1. The orchestrator turns your request into a goal with constraints and assumptions, and chooses a [profile](docs/guides/using-orchestrate.md#profiles) by size and risk.
 2. Riko explores and Senku plans. Small tasks skip this.
-3. A workflow runs the rest: Loid implements, then Lawliet, a [review panel](docs/guides/using-orchestrate.md#review-panel) and Alphonse review and test in parallel. Findings go back to Loid for a limited number of rounds.
+3. A workflow runs the rest: Loid implements, then Lawliet, a [review panel](docs/guides/using-orchestrate.md#review-panel) and Alphonse review and test in parallel. Findings go back to Loid for a limited number of rounds. When nothing is open, new reviewers read the whole change once more ([fresh re-review](docs/guides/using-orchestrate.md#fresh-re-review)), and the run is complete only after they find nothing new.
 4. The orchestrator checks that the reviewed files haven't changed since, and reports.
 
 Only a run in which every configured check passed, with no finding open, ends with `<orchestration-complete>TASK VERIFIED</orchestration-complete>`. If the environment blocks a check or a tool is missing, the run ends as [unverified](docs/concepts/evidence-based-verification.md#when-a-run-is-unverified) instead.

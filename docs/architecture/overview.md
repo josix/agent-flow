@@ -45,7 +45,7 @@ User text and agent replies reach scripts only through quoted heredocs or files,
 2. The probe runs again and writes the diff.
 3. Lawliet, the panel lenses, Alphonse and optionally Codex work in parallel.
 4. The panel votes on the findings.
-5. The script combines findings and check results, and then ends the run or starts a fix round.
+5. The script combines findings and check results. With something open it starts a fix round or ends the run. With nothing open and complete evidence it starts [fresh re-review](../guides/using-orchestrate.md#fresh-re-review) passes by new reviewers, and the run is `complete` only after 1 (`standard`) or 2 in a row (`thorough`) were clean.
 
 The script owns whatever must not depend on judgment: the round cap, the vote count, which evidence is accepted, and the final status. Every path ends in one of five [statuses](../guides/using-orchestrate.md#results). `scripts/model-check-workflow.js` replays the script over the combinations of agent outcomes and checks these rules.
 

@@ -22,6 +22,7 @@ Architectural Decision Records (ADRs) for Agent Flow. Each one describes the sit
 | [016](#adr-016-one-implementation-of-the-review-loop) One review loop | In force |
 | [017](#adr-017-optional-code-retrieval-instead-of-knowledge-graphs) Code retrieval | In force |
 | [018](#adr-018-swarm-exploration-until-nothing-new-is-found) Swarm exploration | In force |
+| [019](#adr-019-fresh-re-review-before-a-run-is-complete) Fresh re-review | In force |
 
 ## ADR-001: Multi-Agent Architecture
 
@@ -463,7 +464,7 @@ Each orchestration session starts without memory of prior sessions, projects, or
 ## ADR-011: Execution Profiles and the Phases 3-5 Workflow
 
 !!! note "Updated"
-    [ADR-016](#adr-016-one-implementation-of-the-review-loop) replaced the manual path with a short fallback.
+    [ADR-016](#adr-016-one-implementation-of-the-review-loop) replaced the manual path with a short fallback. [ADR-019](#adr-019-fresh-re-review-before-a-run-is-complete) added fresh re-review passes before `complete`.
 
 ### Context
 
@@ -535,7 +536,7 @@ Ship an `agentsview` MCP server in `plugin.json`, available to Riko, Senku and L
 ## ADR-014: Cross-Examined Review Panel (Codex Off by Default)
 
 !!! note "Updated after 1.14"
-    Lenses and votes now run as the read-only Panelist agent. Rejections are counted against all eligible voters, not only against the votes cast: an ERROR falls to more than half, a WARNING to half or more.
+    [ADR-019](#adr-019-fresh-re-review-before-a-run-is-complete) adds fresh passes in which the lenses read the whole change again. Lenses and votes now run as the read-only Panelist agent. Rejections are counted against all eligible voters, not only against the votes cast: an ERROR falls to more than half, a WARNING to half or more.
 
 ### Context
 
@@ -676,6 +677,42 @@ A single explorer is enough for a known target, but audits and wide changes kept
 
 1. **A swarm for every task**: rejected, because most tasks have one known target
 2. **Parallel implementers**: rejected for now. Edits to shared files need an owner per file, and the review works on one combined diff
+
+## ADR-019: Fresh Re-Review Before a Run Is Complete
+
+### Context
+
+Every round already used new reviewers, but a fix round shows them only the fix and tells them not to raise findings on other code. A problem that the first round missed was rarely found later, and a clean first round ended the run after one read of the change. A reviewer that has found something tends to assume that it is everything, and a second look by someone else often finds more.
+
+### Decision
+
+- When a round leaves nothing open and the evidence is complete, the workflow runs fresh passes before it ends `complete`: Lawliet and each lens, as new agents, read the whole diff. `standard` needs 1 clean pass, `thorough` 2 in a row, `fast` none.
+- The reviewers aren't told earlier findings, rejections or that a review passed, and each gets its own of five angles, which change from pass to pass.
+- Every ERROR or WARNING of a pass goes to the vote. A kept finding goes to a fix round and starts the count again. It never earns the automatic extra round.
+- A reviewer that is lost or invalid after one more attempt is no clean pass: the run ends `unverified` with the gap `no_fresh_review`. No evidence is not a pass.
+- Tests, types, lint and build aren't run again, and Codex takes no part. Fix-round caps are unchanged; the passes have their own bound (at most 3 passes in `standard` and 8 in `thorough`).
+- The result reports what each reviewer raised and kept, what only the panel raised, how many agents ran, and what each pass added.
+
+### Rationale
+
+1. Reading the whole change without knowing what others found is the closest thing to a second opinion that the script can enforce.
+2. The script can't tell whether a new finding is the same as one that was rejected before, so a wrong match would hide a real problem. The vote decides again.
+3. A pass that finds something is a real signal, so it resets the count, but the fix-round caps still end the run.
+
+### Consequences
+
+- **Positive**: `complete` means that someone read the change as a whole after the last fix
+- **Negative**: more agents: a clean `standard` run takes 16 instead of 10, a clean `thorough` run 22, and the maximum is 145 in `thorough` (159 with the extra round)
+- **Negative**: new reviewers of the same model can still share a blind spot. A clean pass is evidence of a second look, not a proof
+- **Negative**: "assume there is a bug" can raise false alarms. The vote filters them, and `raised` against `kept` shows how many
+
+### Alternatives considered
+
+1. **Carrying earlier findings over by `file:line`**: rejected, because the line moves with every fix and a wrong match drops a real finding
+2. **Telling the reviewers what is known**: rejected, because they would anchor on it and find the same things
+3. **Running the tests again in a pass**: rejected, because the reviewed files are unchanged and the result would be the same
+4. **Codex in a pass**: rejected, because each call sends the code out again and Codex already reviews every normal round
+5. **A pass while evidence is missing**: rejected, because Loid can't repair it and the relaunch reviews everything again anyway
 
 ## Related documentation
 
