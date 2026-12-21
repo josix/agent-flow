@@ -611,7 +611,8 @@ function freshRun(round, panel, git, need, at) {
 function expectation({ args, events }, open, judged) {
   const panel = args.panel || []
   const first = (Number(args.start_round) || 0) + (args.extra_round ? 1 : 0)
-  const limit = args.extra_round ? first : FIX_ROUNDS[args.profile]
+  const exact = args.fix_rounds != null  // a limit the caller set has no automatic extra round
+  const limit = args.extra_round ? first : exact ? args.fix_rounds : FIX_ROUNDS[args.profile]
   const at = { status: '', open, gates: null, gap: '', round: first, retries: [], reviewGap: 'no_review', judged, fresh: { needed: FRESH_REQUIRED[args.profile], passes: 0, added: 0, clean: 0 }, freshLog: [] }
   const begin = events[0]
   if (begin.fact.ends) return { ...at, status: 'blocked', round: Number(args.start_round) || 0 }
@@ -622,7 +623,7 @@ function expectation({ args, events }, open, judged) {
   const base = args.review_base ? '0' : args.start_round || args.extra_round || args.prior_findings ? undefined : begin.state
   if (judged === undefined) at.judged = begin.state
   let previous = null
-  let extra = false
+  let extra = exact
   const passes = events.filter(e => e.kind === 'Loid').length
   for (let i = 0; ; i++) {
     at.round = first + i
@@ -923,6 +924,8 @@ const MODELS = [
     outcomes: { Loid: ['ok', 'idle', 'skipped', 'doneAndSkipped', 'escalation'], Lawliet: ['ok', 'error', 'twoErrors', 'warning', 'mismatch', 'otherDiff'], Again: AGAIN, Alphonse: ['ok', 'fail', 'wrongRootFailed', 'oldFailure'], Codex: ['ok', 'error', 'timeoutApproved'], Retry: ['ok', 'fail', 'wrongRoot'] } },
   { name: 'rounds, fast, panel', compose: true, args: launch({ profile: 'fast', panel: ['security'] }),
     outcomes: { Loid: ['ok', 'skipped'], Lawliet: ['ok', 'error', 'twoErrors'], Alphonse: ['ok', 'fail', 'wrongRootFailed'], Lens: ['ok', 'error', 'warning', 'lost'], Vote: ['accept', 'reject', 'lost'], Retry: ['ok', 'wrongRoot'] } },
+  ...[0, 1].map(fix_rounds => ({ name: `rounds, fix_rounds ${fix_rounds}`, compose: true, args: launch({ profile: 'standard', fix_rounds }),
+    outcomes: { Lawliet: ['ok', 'error', 'twoErrors'], Alphonse: ['ok', 'fail'] } })),
   ...['standard', 'thorough'].flatMap(profile => [
     { name: `rounds, ${profile}, Codex, no panel`, full: profile === 'thorough', compose: true, args: launch({ profile, codex: true }),
       outcomes: { Loid: ['ok', 'idle', 'skipped'], Lawliet: ['ok', 'error', 'twoErrors'], Alphonse: ['ok', 'fail', 'contradiction'], Codex: ['ok', 'error', 'otherLine', 'timeoutApproved'], Retry: ['ok', 'wrongRoot'] } },
@@ -1058,6 +1061,8 @@ const SEEDED = [
   ['extra rounds are unlimited', "progress && !extraUsed && !userExtra ? 'extra'", "progress ? 'extra'"],
   ['the loop never ends', 'if (round < limit) return', 'if (true) return'],
   ['rounds run past the cap', 'if (round < limit) return', 'if (round < limit + 2) return'],
+  ['fix_rounds is ignored', 'A.fix_rounds ?? MAX_FIX_ROUNDS[PROFILE]', 'MAX_FIX_ROUNDS[PROFILE]'],
+  ['a limit the caller set gets the extra round', 'let extraUsed = A.fix_rounds != null', 'let extraUsed = false'],
   ['a user-approved round is not counted', '(USER_EXTRA ? 1 : 0)', '0'],
   ['a lost reviewer is not reported', 'degraded.push(`round ${round}: ${reviewer} — ${why}`)', ''],
   ['a lost reviewer later gets only the fix diff', 'sameTree(reviewedUpTo.get(reviewer), fixBase)', '!sameTree(judgedTree, A.prior_tree || reviewBase)'],

@@ -21,6 +21,8 @@ export const meta = {
 //   state_file:       absolute path of .claude/orchestration.local.md (needed when codex is true)
 //   plugin_root:      absolute path of the plugin
 //   preambles:        optional preamble lines for Lawliet
+//   fix_rounds:       optional integer from 0 to the profile's cap: the last fix round that may run, without the automatic extra round.
+//                     0 stops after the first review (fresh passes still follow a clean one). extra_round goes past it, because the user grants it
 // On a relaunch, pass back what the previous launch returned:
 //   start_round (rounds_used), review_base (review_base), withheld_id (withheld_id), prior_tree (tree),
 //   prior_findings (open_findings; in a git repository they need prior_tree),
@@ -83,6 +85,8 @@ function argumentProblem(a) {
   if (unknown.length) return `Unknown panel lens: ${cap(unknown.join(', '), 80)}`
   if (parseRound(a.start_round) === null) return `start_round is not a round number: ${cap(a.start_round, 40)}`
   if (a.extra_round != null && typeof a.extra_round !== 'boolean') return 'extra_round must be true or false'
+  const most = MAX_FIX_ROUNDS[a.profile || 'standard']
+  if (a.fix_rounds != null && !(Number.isInteger(a.fix_rounds) && a.fix_rounds >= 0 && a.fix_rounds <= most)) return `fix_rounds must be an integer from 0 to ${most}`
   for (const name of ['codex', 'codex_requested']) if (a[name] != null && typeof a[name] !== 'boolean') return `${name} must be true or false`
   for (const name of ['review_base', 'withheld_id', 'prior_tree']) if (a[name] != null && a[name] !== '' && !OBJECT_ID.test(a[name])) return `${name} is not a git object id`
   if (!isAbsolute(a.plugin_root)) return 'plugin_root must be an absolute path'
@@ -396,7 +400,7 @@ const START_ROUND = parseRound(A.start_round) || 0
 const USER_EXTRA = A.extra_round === true
 // A user-approved extra round is one more fix round: it has its own number and is its own cap.
 const FIRST_ROUND = START_ROUND + (USER_EXTRA ? 1 : 0)
-const ROUND_LIMIT = USER_EXTRA ? FIRST_ROUND : MAX_FIX_ROUNDS[PROFILE]
+const ROUND_LIMIT = USER_EXTRA ? FIRST_ROUND : A.fix_rounds ?? MAX_FIX_ROUNDS[PROFILE]
 const PANEL = list(A.panel).filter((l, i, a) => Object.keys(LENSES).includes(l) && a.indexOf(l) === i)
 const PANEL_MODE = PANEL.length > 0
 const VOTERS = ['lawliet', ...PANEL]
@@ -960,7 +964,7 @@ withheldBase = withheldBase || text(probe.withheld_id)
 judgedTree = judgedTree || probe.tree || ''
 
 let previousRound = null
-let extraUsed = false
+let extraUsed = A.fix_rounds != null   // a limit that the caller set is exact
 
 for (let round = FIRST_ROUND; ; round++) {
   currentRound = round
