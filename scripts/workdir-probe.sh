@@ -43,7 +43,8 @@
 #
 # Size limits for the diff text: added files over AGENT_FLOW_CODEX_MAX_FILE_BYTES
 # (100000) or under artifact paths are listed by name only; past
-# AGENT_FLOW_CODEX_MAX_DIFF_CHARS (800000) the diff is replaced by --stat.
+# AGENT_FLOW_CODEX_MAX_DIFF_CHARS (800000), counted with the line numbers, the
+# diff is replaced by --stat.
 #
 # Outside git: root, root_id and configured only. Any error: exit 1, message on stderr.
 
@@ -455,7 +456,8 @@ write_diff() {  # <base tree> <diff file> <list of files without text>; sets SCO
       echo "# Changed files without a text diff (read them directly if relevant):"
       cat "$TMP/omit.txt"
     fi
-    diff_tree -p "$from" "$shown" > "$TMP/body"
+    # The cap counts the numbered text, which is what reviewers and Codex read.
+    diff_tree -p "$from" "$shown" | number_lines > "$TMP/body"
     size=$(wc -c < "$TMP/body" | tr -d ' ')
     if [[ "$size" -gt "$MAX_DIFF_CHARS" ]]; then
       echo "# Full diff omitted: $size chars exceeds the $MAX_DIFF_CHARS-char cap. Read the files listed below directly and review their changes."
@@ -463,7 +465,7 @@ write_diff() {  # <base tree> <diff file> <list of files without text>; sets SCO
       : > "$TMP/stat_only"
     else
       echo "# The number before a line is its line in the file. Cite that one; removed lines have none."
-      number_lines < "$TMP/body"
+      cat "$TMP/body"
     fi
   } > "$TMP/diff"
   # dispatch-codex-review.sh checks both ids, so change them together.

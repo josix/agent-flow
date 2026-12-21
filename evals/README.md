@@ -95,13 +95,13 @@ python3 evals/bench/bench.py score --out /tmp/b1                # free: findings
 | C loses a real bug that B had, or removes no false alarm | Drop the votes or reserve them for `thorough` |
 
 **Measured: all ten cases**, on 2026-12-21 with the agents of version 2.1.0 (Sonnet 5.5 agents, Opus 5.5 session), 50
-launches. They cost **$35.64** at list prices, $3.36 to $3.87 per case.
+launches. They cost **$35.66** at list prices, $3.34 to $3.87 per case.
 
 | Arm | Found the seeded bug | False alarms on the two sound cases | Cost of its reviews per launch |
 |---|---|---|---|
-| A | 39 of 40 launches | 0 in 6 launches | $0.05 |
-| B | 16 of 16 | 0 in 4 | $0.17 |
-| C | 16 of 16 | 0 in 4 | $0.26 |
+| A | 39 of 40 launches | 0 in 10 launches | $0.05 |
+| B | 16 of 16 | 0 in 4 | $0.16 |
+| C | 16 of 16 | 0 in 4 | $0.24 |
 | D | 8 of 8 cases | 0 | $0.24 |
 
 - A missed once: in `order-hold` one Lawliet approved, while all four lenses of the same launch found the bug.

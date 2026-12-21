@@ -110,6 +110,37 @@ P=$(AGENT_FLOW_CODEX_MAX_DIFF_CHARS=10 bash "$PROBE" --workdir "$R"); D=$(get "$
 check "over the cap only --stat is left" contains "$D" "keep.txt |"
 check "over the cap there is no content" lacks "$D" "+small change"
 check "the fallback is noted" is "$(get "$P" notes | grep -c 'size cap')" 1
+
+# The cap counts the numbered text: it is what reviewers read, and numbering adds 7 chars to each line.
+R="$WORK/cap"; new_repo "$R"; printf 'x\n' > "$R/a"; commit "$R"
+for i in $(seq 1 40); do printf 'line %s\n' "$i"; done > "$R/n.txt"
+P=$(bash "$PROBE" --workdir "$R"); D=$(get "$P" diff_path)
+NUMBERED=$(sed -n '/^# The number before a line/,$p' "$D" | sed '1d;$d' | wc -c | tr -d ' ')
+PLAIN=$((NUMBERED - 7 * 40))  # the 40 added lines each gain "%6d "
+check "numbering makes the text longer" test "$NUMBERED" -gt "$PLAIN"
+P=$(AGENT_FLOW_CODEX_MAX_DIFF_CHARS=$NUMBERED bash "$PROBE" --workdir "$R"); D=$(get "$P" diff_path)
+check "a diff of exactly the cap is shown" contains "$D" "+line 40"
+check "and does not note a size cap" is "$(get "$P" notes | grep -c 'size cap')" 0
+P=$(AGENT_FLOW_CODEX_MAX_DIFF_CHARS=$((NUMBERED - 1)) bash "$PROBE" --workdir "$R"); D=$(get "$P" diff_path)
+check "one char over the cap, only --stat is left" contains "$D" "n.txt |"
+check "one char over the cap, there is no content" lacks "$D" "+line 40"
+check "one char over the cap, the fallback is noted" is "$(get "$P" notes | grep -c 'size cap')" 1
+P=$(AGENT_FLOW_CODEX_MAX_DIFF_CHARS=$PLAIN bash "$PROBE" --workdir "$R"); D=$(get "$P" diff_path)
+check "a diff under the cap only before numbering falls back" lacks "$D" "+line 40"
+
+echo "Test 4b: numbering of hunks with omitted counts"
+R="$WORK/numbers"; new_repo "$R"; printf 'a\n' > "$R/f1"; printf 'c\n' > "$R/f2"; commit "$R"
+printf 'b\n' > "$R/f1"; printf 'd\n' > "$R/f2"; printf 'new\n' > "$R/f3"
+P=$(bash "$PROBE" --workdir "$R"); D=$(get "$P" diff_path)
+check "the header line explains the numbers" contains "$D" "# The number before a line is its line in the file. Cite that one; removed lines have none."
+check "a hunk header without counts is kept" contains "$D" "@@ -1 +1 @@"
+check "a one-line addition has no old count" contains "$D" "@@ -0,0 +1 @@"
+check "an added line is numbered" contains "$D" "     1 +b"
+check "a removed line has no number" contains "$D" "       -a"
+check "the second file's added line is numbered from its hunk" contains "$D" "     1 +d"
+check "the next file's header is not taken for a removed line" contains "$D" "--- a/f2"
+check "and gets no number" lacks "$D" " --- a/f2"
+check "a new file's line is numbered" contains "$D" "     1 +new"
 R="$WORK/many"; new_repo "$R"; printf 'x\n' > "$R/a"; commit "$R"; mkdir "$WORK/count" "$R/sub"
 new_repo "$R/sub"; printf 's\n' > "$R/sub/s"; commit "$R/sub"; git -C "$R" add sub 2>/dev/null  # has no size
 printf '#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' "$WORK/count/n" "$(type -P git)" > "$WORK/count/git"; chmod +x "$WORK/count/git"

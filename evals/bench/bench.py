@@ -9,6 +9,7 @@
                                           that Claude Code keeps of workflow runs
 """
 import argparse
+import datetime
 import glob
 import json
 import os
@@ -114,6 +115,10 @@ def check():
 
 
 # ---------- prepare ----------
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
 def prepare(name, out):
     out = os.path.realpath(out)
     if os.path.exists(out):
@@ -148,7 +153,7 @@ def prepare(name, out):
         with open(os.path.join(work, "plan", f"args-{number}.json"), "w", encoding="utf-8") as file:
             json.dump(launches[-1], file, indent=2)
     with open(os.path.join(out, "launches.json"), "w", encoding="utf-8") as file:
-        json.dump({"case": name, "tree": tree, "launches": launches}, file, indent=2)
+        json.dump({"case": name, "tree": tree, "prepared": now().isoformat(), "launches": launches}, file, indent=2)
     print(os.path.join(out, "launches.json"))
 
 
@@ -168,19 +173,39 @@ def launch(out, number):
 
 
 # ---------- score ----------
-def records(workdirs):
-    """The newest finished run per workdir: {workdir: (record, session directory)}."""
+def stamp(text):
+    """An ISO time as written by prepare or by Claude Code -> an aware datetime, or None."""
+    try:
+        when = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)
+
+
+def records(workdirs, prepared=None):
+    """One run per workdir: {workdir: (record, session directory)}. The same directory is reused when --out is
+    deleted and prepared again, so a record that Claude Code wrote before `prepared` is another prepare's and is skipped.
+    A finished run wins over an unfinished one, and among equals the newest does."""
     found = {}
     home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    since = stamp(prepared) if prepared else None
     for path in sorted(glob.glob(os.path.join(home, "projects", "*", "*", "workflows", "wf_*.json")), key=os.path.getmtime):
         try:
             with open(path, encoding="utf-8") as file:
                 record = json.load(file)
         except ValueError:
             continue
+        if not isinstance(record, dict):
+            continue
         workdir = (record.get("args") or {}).get("workdir") if isinstance(record.get("args"), dict) else None
-        if workdir in workdirs:
-            found[workdir] = (record, os.path.dirname(os.path.dirname(path)))
+        if workdir not in workdirs:
+            continue
+        if since and not ((when := stamp(record.get("timestamp"))) and when >= since):
+            continue
+        finished = isinstance(record.get("result"), dict)
+        if workdir in found and isinstance(found[workdir][0].get("result"), dict) and not finished:
+            continue
+        found[workdir] = (record, os.path.dirname(os.path.dirname(path)))
     return found
 
 
@@ -238,7 +263,9 @@ def score(out, extra):
         place = f"{finding['file']}:{finding['line']}"
         return place in extra or any(a["file"] == finding["file"] and a["from"] <= finding["line"] <= a["to"] for a in (seed or {}).get("accept", []))
 
-    found = records({a["workdir"] for a in plan["launches"]})
+    if not stamp(plan.get("prepared")):
+        print("WARNING: the plan has no usable prepare time, so records of an earlier prepare in the same directories may be counted", file=sys.stderr)
+    found = records({a["workdir"] for a in plan["launches"]}, plan.get("prepared"))
     print(f"Case {plan['case']}. Seeded bug: {seed['what'] if seed else 'none, so every finding is a false alarm'}")
     arms = {"A": [], "B": [], "C": []}
     pooled, total, sums, agents = [], 0.0, [0] * 5, 0
