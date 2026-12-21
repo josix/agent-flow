@@ -1,0 +1,48 @@
+diff --git a/rates.py b/rates.py
+index 06dce88..a534d6f 100644
+--- a/rates.py
++++ b/rates.py
+@@ -8,11 +8,17 @@ TABLE = {
+ 
+ 
+ @remember("base", "quote")
+-def rate(*, base, quote):
+-    """The latest rate from base to quote."""
+-    return TABLE[base, quote][-1][1]
++def rate(*, base, quote, day=None):
++    """The rate from base to quote that was valid on a day (YYYY-MM-DD), by default the latest."""
++    history = TABLE[base, quote]
++    if day is None:
++        return history[-1][1]
++    valid = [value for start, value in history if start <= day]
++    if not valid:
++        raise LookupError(f"no rate from {base} to {quote} on {day}")
++    return valid[-1]
+ 
+ 
+-def convert(amount, base, quote):
+-    """Convert an amount at the latest rate, rounded to cents."""
+-    return round(amount * rate(base=base, quote=quote), 2)
++def convert(amount, base, quote, day=None):
++    """Convert an amount at the rate of a day, by default the latest, rounded to cents."""
++    return round(amount * rate(base=base, quote=quote, day=day), 2)
+diff --git a/test_rates.py b/test_rates.py
+index f2c1d31..316a876 100644
+--- a/test_rates.py
++++ b/test_rates.py
+@@ -10,5 +10,15 @@ class Convert(unittest.TestCase):
+     def test_latest_rate(self):
+         self.assertEqual(rates.convert(100, "EUR", "USD"), 107.0)
+ 
++    def test_rate_of_a_day(self):
++        self.assertEqual(rates.convert(100, "EUR", "USD", day="2024-03-15"), 110.0)
++
++    def test_first_day_of_a_rate(self):
++        self.assertEqual(rates.convert(1, "USD", "JPY", day="2024-07-01"), 161.0)
++
++    def test_day_before_the_first_rate(self):
++        with self.assertRaises(LookupError):
++            rates.convert(1, "USD", "JPY", day="2023-12-31")
++
+ if __name__ == "__main__":
+     unittest.main()

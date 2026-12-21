@@ -1,0 +1,45 @@
+diff --git a/client.py b/client.py
+index a0b3bc6..369649e 100644
+--- a/client.py
++++ b/client.py
+@@ -16,3 +16,14 @@ class FeedClient:
+         """
+         reply = self.transport(cursor, self.page_size)
+         return reply["events"], reply.get("next")
++
++    def iter_events(self, since=None):
++        """Yield every event, oldest first; with since, only events at or after that time."""
++        cursor = None
++        while True:
++            events, cursor = self.get_page(cursor)
++            for event in events:
++                if since is None or event["time"] >= since:
++                    yield event
++            if len(events) < self.page_size or cursor is None:
++                return
+diff --git a/test_client.py b/test_client.py
+index 11d9250..89495f5 100644
+--- a/test_client.py
++++ b/test_client.py
+@@ -22,5 +22,21 @@ class GetPage(unittest.TestCase):
+         self.assertEqual(client.get_page(), ([event(1)], 1))
+         self.assertEqual(client.get_page(1), ([event(2)], None))
+ 
++
++class IterEvents(unittest.TestCase):
++    def setUp(self):
++        pages = [[event(1), event(2)], [event(3), event(4)], [event(5)]]
++        self.client = FeedClient(server(pages), page_size=2)
++
++    def test_reads_all_pages(self):
++        self.assertEqual([e["time"] for e in self.client.iter_events()], [1, 2, 3, 4, 5])
++
++    def test_since_is_inclusive(self):
++        self.assertEqual([e["time"] for e in self.client.iter_events(since=3)], [3, 4, 5])
++
++    def test_empty_feed(self):
++        client = FeedClient(server([[]]), page_size=2)
++        self.assertEqual(list(client.iter_events()), [])
++
+ if __name__ == "__main__":
+     unittest.main()

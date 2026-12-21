@@ -1,0 +1,53 @@
+diff --git a/consumer.py b/consumer.py
+index 5e82f54..f8cfa39 100644
+--- a/consumer.py
++++ b/consumer.py
+@@ -6,11 +6,18 @@ queue delivers again from the first record that wasn't committed.
+ 
+ 
+ class Consumer:
+-    def __init__(self, queue, sink):
++    def __init__(self, queue, sink, batch_size=1):
+         self.queue = queue
+         self.sink = sink
++        self.batch_size = batch_size
+ 
+     def run(self):
++        batch = []
+         for record in self.queue.records():
+-            self.sink.write([record.value])
++            batch.append(record.value)
++            if len(batch) >= self.batch_size:
++                self.sink.write(batch)
++                batch = []
+             self.queue.commit(record.offset)
++        if batch:
++            self.sink.write(batch)
+diff --git a/test_consumer.py b/test_consumer.py
+index 9444ecd..8ecdf64 100644
+--- a/test_consumer.py
++++ b/test_consumer.py
+@@ -34,6 +34,23 @@ class Run(unittest.TestCase):
+         self.assertEqual(sink.batches, [["a"], ["b"], ["c"]])
+         self.assertEqual(queue.committed, 2)
+ 
++    def test_batches(self):
++        queue, sink = Queue("abcde"), Sink()
++        Consumer(queue, sink, batch_size=2).run()
++        self.assertEqual(sink.batches, [["a", "b"], ["c", "d"], ["e"]])
++        self.assertEqual(queue.committed, 4)
++
++    def test_empty_queue(self):
++        queue, sink = Queue(""), Sink()
++        Consumer(queue, sink, batch_size=2).run()
++        self.assertEqual(sink.batches, [])
++
++    def test_continues_after_the_last_commit(self):
++        queue, sink = Queue("abcd"), Sink()
++        queue.commit(1)
++        Consumer(queue, sink, batch_size=2).run()
++        self.assertEqual(sink.batches, [["c", "d"]])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

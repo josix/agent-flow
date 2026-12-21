@@ -1,0 +1,60 @@
+diff --git a/config.py b/config.py
+index 9f49f09..e442fb0 100644
+--- a/config.py
++++ b/config.py
+@@ -1,4 +1,5 @@
+ """Settings with defaults."""
++import copy
+ 
+ DEFAULTS = {
+     "region": "eu",
+@@ -6,6 +7,17 @@ DEFAULTS = {
+ }
+ 
+ 
++def merge(base, over):
++    """A new mapping with the values of over on top of base. Mappings merge; other values, also lists, replace."""
++    merged = copy.deepcopy(base)
++    for key, value in over.items():
++        if isinstance(value, dict) and isinstance(merged.get(key), dict):
++            merged[key] = merge(merged[key], value)
++        else:
++            merged[key] = copy.deepcopy(value)
++    return merged
++
++
+ def load(user):
+     """The defaults, with the settings of the user on top."""
+-    return {**DEFAULTS, **user}
++    return merge(DEFAULTS, user)
+diff --git a/test_config.py b/test_config.py
+index 7e19073..b877a02 100644
+--- a/test_config.py
++++ b/test_config.py
+@@ -10,6 +10,26 @@ class Load(unittest.TestCase):
+     def test_user_value_wins(self):
+         self.assertEqual(load({"region": "us"})["region"], "us")
+ 
++    def test_nested_settings_merge(self):
++        http = load({"http": {"timeout": 5}})["http"]
++        self.assertEqual(http, {"timeout": 5, "retries": 2, "hosts": ["a.example", "b.example"]})
++
++    def test_lists_replace(self):
++        self.assertEqual(load({"http": {"hosts": ["c.example"]}})["http"]["hosts"], ["c.example"])
++
++    def test_other_types_replace(self):
++        self.assertIsNone(load({"http": None})["http"])
++        self.assertEqual(load({"region": {"name": "us"}})["region"], {"name": "us"})
++
++    def test_result_is_independent(self):
++        user = {"tags": ["x"], "http": {"hosts": ["c.example"]}}
++        settings = load(user)
++        settings["tags"].append("y")
++        settings["http"]["hosts"].append("d.example")
++        load({})["http"]["hosts"].append("e.example")
++        self.assertEqual(user, {"tags": ["x"], "http": {"hosts": ["c.example"]}})
++        self.assertEqual(DEFAULTS["http"]["hosts"], ["a.example", "b.example"])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

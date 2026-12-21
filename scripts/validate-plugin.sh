@@ -311,7 +311,7 @@ echo
 echo "Eval fixtures"
 # An agent may run what a fixture creates, so a seeded bug has to be harmless.
 DANGER=$(grep -nEw 'rm|rmdir|unlink|shred|truncate|dd|mkfs|mv|kill|pkill|sudo|curl|wget|push|-delete|rmtree' \
-  "$PLUGIN_ROOT"/evals/*/fixture.sh 2>/dev/null)
+  "$PLUGIN_ROOT"/evals/*/fixture.sh "$PLUGIN_ROOT"/evals/bench/*/{fixture.sh,change.patch,proof.py} 2>/dev/null)
 if [ -n "$DANGER" ]; then
   while IFS= read -r line; do fail "${line#"$PLUGIN_ROOT"/}: a fixture must not delete, stop or send anything"; done <<< "$DANGER"
 else

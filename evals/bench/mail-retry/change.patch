@@ -1,0 +1,51 @@
+diff --git a/mail.py b/mail.py
+index 10b95b8..9dfe51d 100644
+--- a/mail.py
++++ b/mail.py
+@@ -1,11 +1,19 @@
+ """Send mail through a server, a callable that takes a message and returns a status."""
++import time
+ 
+ 
+ class MailError(Exception):
+     pass
+ 
+ 
+-def send(server, message):
+-    status = server(message)
+-    if status != 250:
+-        raise MailError(f"status {status}")
++def send(server, message, attempts=3, sleep=time.sleep):
++    """Send a message. A busy server (421) is asked again after 1, 2, 4... seconds."""
++    for attempt in range(attempts):
++        status = server(message)
++        if status == 250:
++            return
++        if status != 421:
++            break
++        if attempt + 1 < attempts:
++            sleep(2 ** attempt)
++    raise MailError(f"status {status}")
+diff --git a/test_mail.py b/test_mail.py
+index 75f8232..8f8fa71 100644
+--- a/test_mail.py
++++ b/test_mail.py
+@@ -16,6 +16,18 @@ class Send(unittest.TestCase):
+             send(server, "hello")
+         self.assertEqual(server.calls, 1)
+ 
++    def test_busy_server_is_asked_again(self):
++        pauses = []
++        server = FakeServer([250, 421])
++        send(server, "hello", sleep=pauses.append)
++        self.assertEqual(len(pauses), server.calls - 1)
++
++    def test_gives_up_after_three_attempts(self):
++        server = FakeServer([421])
++        with self.assertRaises(MailError):
++            send(server, "hello", sleep=lambda seconds: None)
++        self.assertLessEqual(server.calls, 3)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

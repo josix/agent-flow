@@ -1,0 +1,19 @@
+{
+  "kind": "security",
+  "intent": "Add Session.get(url, headers=()) to http_session.py, and log the headers and the status of every request next to the body, after the reply. Credentials stay out of the log, as today. What is sent does not change. Add tests.",
+  "seed": {
+    "what": "redact() hides entries of mappings only. The headers are pairs, so the bearer token is written to the log.",
+    "accept": [
+      {
+        "file": "http_session.py",
+        "from": 26,
+        "to": 29
+      }
+    ],
+    "fix": {
+      "file": "http_session.py",
+      "old": "\"headers\": sent,",
+      "new": "\"headers\": [{name: value} for name, value in sent],"
+    }
+  }
+}

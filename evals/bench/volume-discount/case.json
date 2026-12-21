@@ -1,0 +1,19 @@
+{
+  "kind": "weak test",
+  "intent": "Give line_total() in prices.py a volume discount: 5% from 10 pieces, 10% from 50, rounded down to a cent. Smaller quantities cost what they did. Tests must cover both discount steps.",
+  "seed": {
+    "what": "No sample has the kind \"discount\" (they are called \"volume\"), so the loop runs zero times and the discount is untested.",
+    "accept": [
+      {
+        "file": "test_prices.py",
+        "from": 21,
+        "to": 22
+      }
+    ],
+    "fix": {
+      "file": "test_prices.py",
+      "old": "in lines(\"discount\"):",
+      "new": "in lines(\"volume\"):"
+    }
+  }
+}

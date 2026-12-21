@@ -104,6 +104,16 @@ async function scenarios() {
     eq([result.status, of('Loid').length], ['capped', 3], 'status')
   })
 
+  await test('fix_rounds lowers the cap, and 0 stops after the first review', async () => {
+    const bug = () => law([err('a.ts', 3)])
+    const none = await run({ Lawliet: [bug()] }, { profile: 'fast', panel: ['security'], fix_rounds: 0 })
+    eq([none.result.status, none.result.rounds_used, none.of('Loid').length, none.result.open_findings.length], ['capped', 0, 1, 1], 'no fix round')
+    const one = await run({ Lawliet: [law([err('a.ts', 1), err('b.ts', 2)]), bug()] }, { profile: 'thorough', fix_rounds: 1 })
+    eq([one.result.status, one.of('Loid').length], ['capped', 2], 'no automatic extra round past it')
+    const granted = await run({ Lawliet: [bug()] }, { fix_rounds: 0, extra_round: true })
+    eq([granted.result.status, granted.result.rounds_used], ['capped', 1], 'a round the user granted still runs')
+  })
+
   console.log('directory and fingerprints')
   await test('every role is told the target root, quoted for the shell', async () => {
     const { calls } = await run({}, { workdir: "/w/it's", panel: ['security'] })
@@ -118,6 +128,12 @@ async function scenarios() {
       has(of(who)[0].prompt, 'no installed dependencies and no withheld files', who); has(of(who)[0].prompt, 'same error message', who)
       lacks(of(who)[0].prompt, m.reviewedOf(1), `${who} is not told the expected value`)
     }
+  })
+  await test('every reviewer and voter is told to cite lines of the live file, not of the diff file', async () => {
+    const { calls } = await run({ Lawliet: [law([err('a.ts', 3)])] }, { panel: ['security'] })
+    const readers = calls.filter(c => ['agent-flow:Lawliet', 'agent-flow:Panelist'].includes(c.options.agentType))
+    eq(readers.length > 2, true, 'reviews and votes')
+    for (const c of readers) has(c.prompt, 'The line of a finding is its line in the live file', c.options.label)
   })
   await test('a bad workdir is refused before Loid', async () => {
     const { result, calls } = await run({ 'Probe start': [{ ok: false, error: 'not a directory: /nope' }] })
@@ -904,8 +920,8 @@ async function tables() {
 
   await test('launch arguments', () => {
     const good = m.launch({ codex: true, codex_requested: true, panel: ['tests'], review_base: 'abcdef1', withheld_id: 'abcdef1', prior_tree: 'abcdef1', start_round: '2', extra_round: false })
-    for (const over of [{}, { profile: undefined }, { panel: null }, { panel: [] }, { start_round: '' }, { start_round: 0 }, { review_base: '' }, { prior_tree: '' }, { prior_tree: undefined }, { workdir: '' }, { workdir: undefined }, { codex: false, state_file: '' }, { codex: undefined }, { extra_round: undefined }]) same(`arguments ${JSON.stringify(over)}`, f.argumentProblem({ ...good, ...over }), '')
-    const bad = { intent: ['', ' ', undefined, 7], profile: ['', 'turbo', 'toString'], panel: ['tests', ['tests', 'speed'], ['toString']], start_round: [-1, 1.5, 'x', '2x', 1000, true], extra_round: ['true', 1], codex: ['false', 'true', 1], codex_requested: ['yes'], review_base: ['HEAD', 'abc', 'ABCDEF1', 'abcdef1;id', 5], prior_tree: ['HEAD', '$(id)'], withheld_id: ['x', '$(id)'], plugin_root: [undefined, '', 'x', '/a\nb', 7], workdir: ['x', '/a\u0000', '/a\u007f', 7], state_file: [undefined, 'x'] }
+    for (const over of [{}, { profile: undefined }, { panel: null }, { panel: [] }, { start_round: '' }, { start_round: 0 }, { review_base: '' }, { prior_tree: '' }, { prior_tree: undefined }, { workdir: '' }, { workdir: undefined }, { codex: false, state_file: '' }, { codex: undefined }, { extra_round: undefined }, { fix_rounds: undefined }, { fix_rounds: 0 }, { profile: 'thorough', fix_rounds: 3 }]) same(`arguments ${JSON.stringify(over)}`, f.argumentProblem({ ...good, ...over }), '')
+    const bad = { intent: ['', ' ', undefined, 7], profile: ['', 'turbo', 'toString'], panel: ['tests', ['tests', 'speed'], ['toString']], start_round: [-1, 1.5, 'x', '2x', 1000, true], extra_round: ['true', 1], fix_rounds: [-1, 4, 1.5, '2', true], codex: ['false', 'true', 1], codex_requested: ['yes'], review_base: ['HEAD', 'abc', 'ABCDEF1', 'abcdef1;id', 5], prior_tree: ['HEAD', '$(id)'], withheld_id: ['x', '$(id)'], plugin_root: [undefined, '', 'x', '/a\nb', 7], workdir: ['x', '/a\u0000', '/a\u007f', 7], state_file: [undefined, 'x'] }
     for (const [name, values] of Object.entries(bad)) for (const v of values) rejects(`argument ${name} = ${JSON.stringify(v)}`, f.argumentProblem({ ...good, [name]: v }))
   })
   await test('probe replies', () => {

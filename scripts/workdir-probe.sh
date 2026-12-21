@@ -39,6 +39,8 @@
 # such as edits inside a submodule, is counted in notes. Only agent-flow's own
 # output and files that git ignores go unmentioned.
 #
+# In the diff, each line of a hunk starts with its line number in the new file.
+#
 # Size limits for the diff text: added files over AGENT_FLOW_CODEX_MAX_FILE_BYTES
 # (100000) or under artifact paths are listed by name only; past
 # AGENT_FLOW_CODEX_MAX_DIFF_CHARS (800000) the diff is replaced by --stat.
@@ -389,6 +391,22 @@ diff_tree() {
     --src-prefix=a/ --dst-prefix=b/ "$@"
 }
 
+# Put the number that each line has in the new file before it; a removed line gets none. Reviewers read the diff with
+# a tool that numbers the lines of the diff file, and cited those. The counts in a hunk's header say where it ends, so
+# content that looks like a header stays content.
+number_lines() {
+  awk '
+    old <= 0 && new <= 0 && /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
+      split($2, o, ","); split($3, n, ",")
+      old = ($2 ~ /,/) ? o[2] + 0 : 1; new = ($3 ~ /,/) ? n[2] + 0 : 1; at = substr(n[1], 2) + 0
+      print; next
+    }
+    (old > 0 || new > 0) && /^[+ ]/ { printf "%6d %s\n", at++, $0; new--; if (/^ /) old--; next }
+    (old > 0 || new > 0) && /^-/ { printf "%6s %s\n", "", $0; old--; next }
+    { print }
+  '
+}
+
 write_diff() {  # <base tree> <diff file> <list of files without text>; sets SCOPE and END
   local from="$1" file="$2" list="$3" e p size shown
   : > "$TMP/omit"; : > "$TMP/omit.txt"; : > "$list"
@@ -444,7 +462,8 @@ write_diff() {  # <base tree> <diff file> <list of files without text>; sets SCO
       diff_tree --stat=200 "$from" "$shown"
       : > "$TMP/stat_only"
     else
-      cat "$TMP/body"
+      echo "# The number before a line is its line in the file. Cite that one; removed lines have none."
+      number_lines < "$TMP/body"
     fi
   } > "$TMP/diff"
   # dispatch-codex-review.sh checks both ids, so change them together.

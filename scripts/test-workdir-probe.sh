@@ -54,7 +54,7 @@ check "root_id is dev:inode" is "$(get "$P" root_id)" "$(node -e 'const s=requir
 T1=$(get "$P" tree)
 printf 'three\n' >> "$R/a.txt"
 P=$(bash "$PROBE" --workdir "$R" --base "$T0" --fix-base "$T1"); F=$(get "$P" fix_diff_path)
-check "the fix diff has only the last round" is "$(grep -c '^[+-][a-zA-Z]' "$F")" 1
+check "the fix diff has only the last round" is "$(grep -cE '^ *[0-9]* [+-][a-zA-Z]' "$F")" 1
 check "the fix diff has its own scope_id" is "$(head -1 "$F")" "# scope_id: $(get "$P" fix_scope_id)"
 P=$(bash "$PROBE" --workdir "$R" --base "$T0" --fix-base "$(get "$P" tree)")
 check "no change since the last round" is "$(get "$P" fix_changed_count)" 0
@@ -281,6 +281,21 @@ git -C "$R" update-ref refs/remotes/origin/master main; git -C "$R" checkout -qb
 probe; check "origin/master is found" is "$(files "$P")" '["c"]'; check "without a note" quiet
 git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
 probe; check "also when origin/HEAD points nowhere" is "$(files "$P")" '["c"]'
+
+echo "Test 11b: every line shows its number in the new file"
+R="$WORK/numbers"; new_repo "$R"; seq 30 > "$R/a"; printf 'one' > "$R/b"; commit "$R"
+{ echo top; seq 14; echo '@@ -1 +1 @@'; echo '+++ x'; seq 17 30; echo '-- end'; } > "$R/a"; printf 'one\ntwo' > "$R/b"; printf 'first\n\nthird\n' > "$R/c"
+probe
+WRONG=0; SEEN=0
+for f in a b c; do
+  while IFS= read -r line; do  # "    12 +text": the text must be line 12 of the file
+    read -r n _ <<< "$line"; text=$(sed -E 's/^ *[0-9]+ [+ ]//' <<< "$line"); SEEN=$((SEEN + 1))
+    [[ "$(sed -n "${n}p" "$R/$f")" == "$text" ]] || { WRONG=$((WRONG + 1)); echo "    $f: $line"; }
+  done < <(awk -v f="+++ b/$f" '$0 == f { on = 1; next } /^diff --git/ { on = 0 } on' "$D" | grep -E '^ *[0-9]+ [+ ]')
+done
+check "the numbers are those of the file, also next to text that looks like a header" is "$WRONG" 0
+check "all lines of the three files that the diff shows were compared" is "$((SEEN > 20))" 1
+check "a removed line has none" contains "$D" "       -15"
 
 echo "Test 12: ids at both ends of every diff (GW15)"
 since() { probe --base "$T0" --withheld-base "$W0" --fix-base "$1"; }

@@ -1,0 +1,19 @@
+{
+  "kind": "correctness",
+  "intent": "Let convert() and rate() in rates.py take an optional day (YYYY-MM-DD) and use the rate that was valid on that day. Without a day they use the latest rate, as before. A day before the first known rate raises LookupError. Add tests.",
+  "seed": {
+    "what": "remember() keys only on base and quote, so the second lookup of a pair returns the first result whatever its day is.",
+    "accept": [
+      {
+        "file": "rates.py",
+        "from": 10,
+        "to": 19
+      }
+    ],
+    "fix": {
+      "file": "rates.py",
+      "old": "@remember(\"base\", \"quote\")",
+      "new": "@remember(\"base\", \"quote\", \"day\")"
+    }
+  }
+}

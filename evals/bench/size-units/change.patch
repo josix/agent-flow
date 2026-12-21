@@ -1,0 +1,47 @@
+diff --git a/sizes.py b/sizes.py
+index 395476f..10c9ed0 100644
+--- a/sizes.py
++++ b/sizes.py
+@@ -1,9 +1,15 @@
+ """Read sizes such as 10MB from settings."""
++import re
++
++
++UNITS = {"": 1, "b": 1, "kb": 1000, "mb": 1000**2, "gb": 1000**3, "kib": 1024, "mib": 1024**2, "gib": 1024**3}
++SIZE = re.compile(r"([0-9]+)\s*([a-z]*)", re.IGNORECASE | re.ASCII)
+ 
+ 
+ def parse_size(text):
+-    """The number of bytes in a plain number such as "2048"."""
+-    text = text.strip()
+-    if not (text.isascii() and text.isdigit()):
+-        raise ValueError(f"not a size: {text!r}")
+-    return int(text)
++    """The number of bytes in a size such as "2048", "10MB" (powers of 1000) or "10 MiB" (of 1024)."""
++    match = SIZE.fullmatch(text.strip())
++    unit = match and UNITS.get(match[2].lower())
++    if not unit:
++        raise ValueError(f"not a size: {text.strip()!r}")
++    return int(match[1]) * unit
+diff --git a/test_sizes.py b/test_sizes.py
+index 169a0a9..fcb5f8a 100644
+--- a/test_sizes.py
++++ b/test_sizes.py
+@@ -12,6 +12,17 @@ class ParseSize(unittest.TestCase):
+             with self.subTest(text), self.assertRaises(ValueError):
+                 parse_size(text)
+ 
++    def test_units(self):
++        sizes = {"7B": 7, "2KB": 2000, "3mb": 3000000, "1 GB": 10**9, "2KiB": 2048, "1 mib": 1048576, "1GiB": 2**30, "0KB": 0}
++        for text, expected in sizes.items():
++            with self.subTest(text):
++                self.assertEqual(parse_size(text), expected)
++
++    def test_unknown_units(self):
++        for text in ("1TB", "MB", "1 M B", "1MB2", "1,5MB", "1.5MB", "-1KB"):
++            with self.subTest(text), self.assertRaises(ValueError):
++                parse_size(text)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

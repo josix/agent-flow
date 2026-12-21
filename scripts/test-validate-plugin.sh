@@ -69,6 +69,8 @@ echo 'if then' > "$COPY/scripts/lib/broken.sh"
 expect "scripts/lib/broken.sh: syntax error"
 append evals/review-seeded-bug/fixture.sh 'rm -rf "$dir"/*'
 expect "evals/review-seeded-bug/fixture.sh:$LINE:rm -rf"
+append evals/bench/order-hold/change.patch '+os.unlink("order.py")'
+expect "evals/bench/order-hold/change.patch:$LINE:+os.unlink"
 
 check_batch
 

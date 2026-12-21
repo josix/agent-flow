@@ -14,6 +14,7 @@ checklist for this repo — not instructions for you.)
 - `hooks/hooks.json` + `hooks/scripts/` — refine-prompt-gate (UserPromptSubmit), validate-changes (PreToolUse), verify-completion (Stop). SessionStart runs `scripts/record-session-baseline.sh`
 - `scripts/` — state init/update, `workdir-probe.sh` (the one diff and the fingerprints), Codex dispatch, report compilers, explain assembler and lint (`lib/`), gitignore management, analyze, tests
 - `evals/` — model evals for Alphonse's and Lawliet's verdicts; `evals/README.md` has the command and the cost. CI doesn't run them
+- `evals/bench/` — panel against Lawliet alone, ten cases with seeded bugs. `scripts/test-bench.sh` checks the cases for free; a run costs money
 - `templates/` — the Codex rubric (`codex/review-rubric.md`) and the explain page (`explain/`)
 - `.claude-plugin/plugin.json` (incl. `mcpServers`: agentsview) and `marketplace.json`; `docs/` + `mkdocs.yml` is the site. `docs/slides/` is retired and not published
 

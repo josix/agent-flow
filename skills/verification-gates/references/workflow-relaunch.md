@@ -20,6 +20,8 @@ Pass all arguments of the first launch again, with the corrections, plus these f
 | `prior_degraded` | `review_degraded` |
 | `prior_rejected` | `panel.rejected`, or `[]` when `panel` is null |
 
+`fix_rounds` is one of the first launch's arguments, so pass it again if it was set: without it the profile's cap applies.
+
 `caveats` and `advisory` have no argument. Keep those of the earlier launch and report them together with the new
 ones. `history`, `fresh` and `agents` describe one launch, so add them up over all launches of the run. Every launch
 starts with Loid, so its count of clean fresh passes starts at 0 and the fresh reviewers read the whole change again.

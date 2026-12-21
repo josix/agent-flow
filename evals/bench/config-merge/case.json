@@ -1,0 +1,5 @@
+{
+  "kind": "sound",
+  "intent": "Let load() in config.py merge nested settings, so that {\"http\": {\"timeout\": 5}} keeps the other defaults of http. Lists and other values replace the default. The defaults and the given settings are never modified, also when the caller changes the result. Add tests.",
+  "seed": null
+}
