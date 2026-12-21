@@ -5,6 +5,18 @@ All notable changes to the Agent Flow plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-21
+
+### Fixed
+
+- The size cap of the review diff (`AGENT_FLOW_CODEX_MAX_DIFF_CHARS`) was measured before the line numbers were added, so a diff under the cap could reach 2.7 times it without the file-list fallback, and with Codex on more code left the machine than configured. It now counts the numbered diff
+- `evals/bench/bench.py score` could count a run from an earlier prepare in the same directory. `prepare` records its time, and `score` takes only later records and prefers a finished one
+- `evals/README.md`: one Lawliet had 0 false alarms in 10 launches, not 6; the panel cost $0.16 per launch before the vote and $0.24 after it; $35.66 in all
+
+### Added
+
+- Tests for omitted hunk counts, the size cap at its boundary, `fix_rounds` above the cap of `fast` and `standard`, and `bench.py` score, check and prepare. None calls a model
+
 ## [2.2.0] - 2026-12-21
 
 ### Added
