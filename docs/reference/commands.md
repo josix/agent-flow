@@ -69,7 +69,7 @@ Set them before you start Claude Code, because hooks and scripts inherit its env
 | `AGENT_FLOW_CODEX_MODEL` | Model for Codex. Default: the `model` in `~/.codex/config.toml`, else the CLI's own |
 | `AGENT_FLOW_CODEX_TIMEOUT` | Seconds before a Codex review is stopped. Default: 480 |
 | `AGENT_FLOW_CODEX_MAX_FILE_BYTES` | Added files above this size are listed by name in the review diff. Default: 100000. Applies to all reviewers |
-| `AGENT_FLOW_CODEX_MAX_DIFF_CHARS` | Above this size the review diff is replaced by a file list. Default: 800000. Applies to all reviewers |
+| `AGENT_FLOW_CODEX_MAX_DIFF_CHARS` | Above this size the review diff, counted with its line numbers, is replaced by a file list. Default: 800000. Applies to all reviewers |
 | `AGENT_FLOW_NO_AGENTSVIEW` | Any non-empty value turns off session history |
 | `AGENT_FLOW_NO_GITIGNORE` | Any non-empty value stops Agent Flow from editing your `.gitignore` |
 

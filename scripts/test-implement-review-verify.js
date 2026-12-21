@@ -923,6 +923,11 @@ async function tables() {
     for (const over of [{}, { profile: undefined }, { panel: null }, { panel: [] }, { start_round: '' }, { start_round: 0 }, { review_base: '' }, { prior_tree: '' }, { prior_tree: undefined }, { workdir: '' }, { workdir: undefined }, { codex: false, state_file: '' }, { codex: undefined }, { extra_round: undefined }, { fix_rounds: undefined }, { fix_rounds: 0 }, { profile: 'thorough', fix_rounds: 3 }]) same(`arguments ${JSON.stringify(over)}`, f.argumentProblem({ ...good, ...over }), '')
     const bad = { intent: ['', ' ', undefined, 7], profile: ['', 'turbo', 'toString'], panel: ['tests', ['tests', 'speed'], ['toString']], start_round: [-1, 1.5, 'x', '2x', 1000, true], extra_round: ['true', 1], fix_rounds: [-1, 4, 1.5, '2', true], codex: ['false', 'true', 1], codex_requested: ['yes'], review_base: ['HEAD', 'abc', 'ABCDEF1', 'abcdef1;id', 5], prior_tree: ['HEAD', '$(id)'], withheld_id: ['x', '$(id)'], plugin_root: [undefined, '', 'x', '/a\nb', 7], workdir: ['x', '/a\u0000', '/a\u007f', 7], state_file: [undefined, 'x'] }
     for (const [name, values] of Object.entries(bad)) for (const v of values) rejects(`argument ${name} = ${JSON.stringify(v)}`, f.argumentProblem({ ...good, [name]: v }))
+    // The cap of fix_rounds is the one of the profile, and standard when none is given.
+    for (const [profile, most] of [['fast', 1], ['standard', 2], ['thorough', 3], [undefined, 2]]) {
+      same(`fix_rounds ${most} under ${profile}`, f.argumentProblem({ ...good, profile, fix_rounds: most }), '')
+      rejects(`fix_rounds ${most + 1} under ${profile}`, f.argumentProblem({ ...good, profile, fix_rounds: most + 1 }), `0 to ${most}`)
+    }
   })
   await test('probe replies', () => {
     const fix = `--base ${m.treeOf(0)} --fix-base ${m.treeOf(0)}`
