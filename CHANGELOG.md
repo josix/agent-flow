@@ -5,6 +5,17 @@ All notable changes to the Agent Flow plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-21
+
+### Added
+
+- `fix_rounds`, a launch argument of the `implement-review-verify` workflow: an integer from 0 to the profile's cap that lowers the number of fix rounds. 0 stops after the first review. A limit you set has no automatic extra round
+- A benchmark of the review panel against Lawliet alone in `evals/bench/`: ten small changes, eight with a seeded bug and two sound. In 50 launches one Lawliet found the bug in 39 of 40, the panel in 16 of 16, and nobody raised a false alarm. See `evals/README.md` for the method and the limits
+
+### Fixed
+
+- Reviewers cited wrong lines: the panel's lenses took line numbers of the diff file, so findings about one line weren't merged before the vote and Loid got the wrong place. Every line of the diff now starts with its line number in the file, and the reviewers and Codex are told to cite that one
+
 ## [2.1.0] - 2026-12-21
 
 Review runs use more agents than in 2.0.0: at least 16 instead of 10 in `standard` and 22 in `thorough`, with the full panel. At the cap the maximum is 76 (was 43) and 145 (was 57).
