@@ -119,6 +119,12 @@ async function scenarios() {
       lacks(of(who)[0].prompt, m.reviewedOf(1), `${who} is not told the expected value`)
     }
   })
+  await test('every reviewer and voter is told to cite lines of the live file, not of the diff file', async () => {
+    const { calls } = await run({ Lawliet: [law([err('a.ts', 3)])] }, { panel: ['security'] })
+    const readers = calls.filter(c => ['agent-flow:Lawliet', 'agent-flow:Panelist'].includes(c.options.agentType))
+    eq(readers.length > 2, true, 'reviews and votes')
+    for (const c of readers) has(c.prompt, 'The line of a finding is its line in the live file', c.options.label)
+  })
   await test('a bad workdir is refused before Loid', async () => {
     const { result, calls } = await run({ 'Probe start': [{ ok: false, error: 'not a directory: /nope' }] })
     eq([result.status, calls.length], ['blocked', 1], 'status'); has(result.reason, 'not a directory')

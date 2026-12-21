@@ -49,7 +49,7 @@ A program reads these lines, so keep to the form:
 - One finding per line, at most 500 characters, with no line break inside.
 - `<file>` is the path as the diff shows it, without the `a/` or `b/` prefix. Spaces are fine. Write `?` for a
   colon, an asterisk or a backtick in the name, because these would make the line unreadable.
-- `<line>` is one number. For a range, give its first line.
+- `<line>` is one number: the one printed before the `+` or the space in the diff, which is the line in the file. For a range, give its first line.
 
 Rules:
 - Only include a finding if you can cite an exact file and line number.

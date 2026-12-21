@@ -629,7 +629,7 @@ function scopeText(scope, previous, files) {
   }
   return [
     `The change under review is the diff in ${scope.path}. Read that file first, all of it: page through to the last line if the tool shows only a part. Return the scope_id from its first line and the end_id from its last; a review without both doesn't count.`,
-    `Its paths start at the top of the repository, so cite files the way it does. Read the live files under ${probe.root} for context, but don't build your own diff: plain \`git diff\` misses new files or shows them as deleted.`,
+    `Its paths start at the top of the repository, so cite files the way it does. The line of a finding is its line in the live file. The diff prints it at the start of each line, before the + or the space; a number further left comes from your tool, counts lines of the diff file and is wrong as a citation. Read the live files under ${probe.root} for context, but don't build your own diff: plain \`git diff\` misses new files or shows them as deleted.`,
     list(probe.unreadable).length ? `The diff can't show the content of these files, so read them directly: ${cap(list(probe.unreadable).join(', '), 2000)}` : '',
     scope.fixOnly ? 'This diff contains only the last fix round. Don\'t raise findings on code it did not touch.' : '',
     previous.length ? `Confirm that each of these earlier findings is resolved, and report it again if it is not:\n${previous.map(formatFinding).join('\n')}` : '',
