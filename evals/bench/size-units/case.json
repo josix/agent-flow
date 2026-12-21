@@ -1,0 +1,5 @@
+{
+  "kind": "sound",
+  "intent": "Let parse_size() in sizes.py accept units: B, KB, MB, GB are powers of 1000 and KiB, MiB, GiB powers of 1024, in any case, with or without a space before the unit. Plain numbers work as before, and anything else raises ValueError. Add tests.",
+  "seed": null
+}

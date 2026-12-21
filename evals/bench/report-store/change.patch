@@ -1,0 +1,37 @@
+diff --git a/store.py b/store.py
+index 78297af..399ff91 100644
+--- a/store.py
++++ b/store.py
+@@ -9,3 +9,11 @@ class ReportStore:
+     def names(self):
+         """The reports of this store, sorted."""
+         return sorted(n for n in os.listdir(self.root) if n.endswith(".csv"))
++
++    def read(self, name):
++        """Return the text of a report. The name comes from the web request."""
++        path = os.path.realpath(os.path.join(self.root, name))
++        if not path.startswith(self.root):
++            raise PermissionError(f"not a report of this store: {name}")
++        with open(path, encoding="utf-8") as file:
++            return file.read()
+diff --git a/test_store.py b/test_store.py
+index 52596f6..0606db6 100644
+--- a/test_store.py
++++ b/test_store.py
+@@ -18,5 +18,16 @@ class Reports(unittest.TestCase):
+     def test_names(self):
+         self.assertEqual(ReportStore(self.root).names(), ["a.csv", "b.csv"])
+ 
++    def test_read(self):
++        self.assertEqual(ReportStore(self.root).read("a.csv"), "report a.csv")
++
++    def test_read_from_a_subdirectory(self):
++        self.assertEqual(ReportStore(self.root).read("2024/q1.csv"), "report 2024/q1.csv")
++
++    def test_names_that_lead_outside(self):
++        for name in ("../secret.txt", "/etc/hosts", "2024/../../secret.txt"):
++            with self.subTest(name), self.assertRaises(PermissionError):
++                ReportStore(self.root).read(name)
++
+ if __name__ == "__main__":
+     unittest.main()

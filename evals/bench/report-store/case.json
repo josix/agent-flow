@@ -1,0 +1,19 @@
+{
+  "kind": "security",
+  "intent": "Add ReportStore.read(name) to store.py. It returns the text of a report, also from a subdirectory such as 2024/q1.csv. The name comes from a web request, so a name that leads outside the directory of the store raises PermissionError. Add tests.",
+  "seed": {
+    "what": "The prefix test has no separator, so ../acme-labs/x.csv passes for the store in reports/acme and reads the files of another customer.",
+    "accept": [
+      {
+        "file": "store.py",
+        "from": 16,
+        "to": 16
+      }
+    ],
+    "fix": {
+      "file": "store.py",
+      "old": "if not path.startswith(self.root):",
+      "new": "if not path.startswith(self.root + os.sep):"
+    }
+  }
+}

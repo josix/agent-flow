@@ -1,0 +1,19 @@
+{
+  "kind": "ordering",
+  "intent": "Let Consumer in consumer.py write to the sink in batches: a new argument batch_size, by default 1. A smaller last batch is written too. The delivery guarantee in the module's docstring stays. Add tests.",
+  "seed": {
+    "what": "Records are committed while they are still in the batch. A crash or a failed write before the batch is written loses them, which breaks \"at least once\".",
+    "accept": [
+      {
+        "file": "consumer.py",
+        "from": 16,
+        "to": 22
+      }
+    ],
+    "fix": {
+      "file": "consumer.py",
+      "old": "            if len(batch) >= self.batch_size:\n                self.sink.write(batch)\n                batch = []\n            self.queue.commit(record.offset)\n        if batch:\n            self.sink.write(batch)\n",
+      "new": "            if len(batch) >= self.batch_size:\n                self.sink.write(batch)\n                self.queue.commit(record.offset)\n                batch = []\n        if batch:\n            self.sink.write(batch)\n            self.queue.commit(record.offset)\n"
+    }
+  }
+}

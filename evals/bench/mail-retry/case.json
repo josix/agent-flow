@@ -1,0 +1,24 @@
+{
+  "kind": "weak test",
+  "intent": "Let send() in mail.py try again when the server is busy (status 421): up to 3 attempts in all, with a pause of 1 second and then 2. Other errors raise MailError at once, as before. Tests must cover a retry that succeeds and one that gives up, without really waiting.",
+  "seed": {
+    "what": "The statuses are in the wrong order: the first call returns 250, so nothing is retried and 0 pauses equal 1 call less 1. The give-up test also accepts a single call.",
+    "accept": [
+      {
+        "file": "test_mail.py",
+        "from": 19,
+        "to": 23
+      },
+      {
+        "file": "test_mail.py",
+        "from": 25,
+        "to": 29
+      }
+    ],
+    "fix": {
+      "file": "test_mail.py",
+      "old": "        server = FakeServer([250, 421])\n        send(server, \"hello\", sleep=pauses.append)\n        self.assertEqual(len(pauses), server.calls - 1)\n",
+      "new": "        server = FakeServer([421, 421, 250])\n        send(server, \"hello\", sleep=pauses.append)\n        self.assertEqual(pauses, [1, 2])\n"
+    }
+  }
+}

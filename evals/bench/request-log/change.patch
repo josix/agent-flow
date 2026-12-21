@@ -1,0 +1,41 @@
+diff --git a/http_session.py b/http_session.py
+index d05d194..ef7e25b 100644
+--- a/http_session.py
++++ b/http_session.py
+@@ -17,5 +17,14 @@ class Session:
+         return [("Authorization", f"Bearer {self.token}"), *extra]
+ 
+     def post(self, url, body, headers=()):
+-        log.info("POST %s %s", url, json.dumps(redact(body)))
+-        return self.send("POST", url, self._headers(headers), body)
++        return self._request("POST", url, headers, body)
++
++    def get(self, url, headers=()):
++        return self._request("GET", url, headers, None)
++
++    def _request(self, method, url, headers, body):
++        sent = self._headers(headers)
++        status = self.send(method, url, sent, body)
++        details = {"headers": sent, "body": body, "status": status}
++        log.info("%s %s %s", method, url, json.dumps(redact(details)))
++        return status
+diff --git a/test_http_session.py b/test_http_session.py
+index 9ec0c78..b78b22a 100644
+--- a/test_http_session.py
++++ b/test_http_session.py
+@@ -21,5 +21,15 @@ class Requests(unittest.TestCase):
+             self.session.post("/login", {"name": "Ann", "password": "hunter2"})
+         self.assertNotIn("hunter2", logs.output[0])
+ 
++    def test_get(self):
++        self.assertEqual(self.session.get("/users", [("Accept", "text/csv")]), 200)
++        self.assertEqual(self.sent, [("GET", "/users", [("Authorization", "Bearer t-123"), ("Accept", "text/csv")], None)])
++
++    def test_logs_headers_and_status(self):
++        with self.assertLogs("http") as logs:
++            self.session.get("/users", [("Accept", "text/csv")])
++        self.assertIn("text/csv", logs.output[0])
++        self.assertIn('"status": 200', logs.output[0])
++
+ if __name__ == "__main__":
+     unittest.main()

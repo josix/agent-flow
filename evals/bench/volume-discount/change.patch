@@ -1,0 +1,43 @@
+diff --git a/prices.py b/prices.py
+index 1123a24..f4781bd 100644
+--- a/prices.py
++++ b/prices.py
+@@ -2,7 +2,8 @@
+ 
+ 
+ def line_total(unit, quantity):
+-    """The price of a line without discounts."""
++    """The price of a line, less 5% from 10 pieces and 10% from 50, rounded down."""
+     if quantity < 1:
+         raise ValueError("quantity must be at least 1")
+-    return unit * quantity
++    percent = 10 if quantity >= 50 else 5 if quantity >= 10 else 0
++    return unit * quantity * (100 - percent) // 100
+diff --git a/samples.py b/samples.py
+index 1f87b0d..156fe65 100644
+--- a/samples.py
++++ b/samples.py
+@@ -3,4 +3,7 @@
+ LINES = [
+     ("plain", 250, 1, 250),
+     ("plain", 250, 9, 2250),
++    ("volume", 250, 10, 2375),
++    ("volume", 199, 49, 9263),
++    ("volume", 250, 50, 11250),
+ ]
+diff --git a/test_prices.py b/test_prices.py
+index 7792c1d..95705f2 100644
+--- a/test_prices.py
++++ b/test_prices.py
+@@ -18,6 +18,11 @@ class LineTotal(unittest.TestCase):
+         with self.assertRaises(ValueError):
+             line_total(250, 0)
+ 
++    def test_volume_discount(self):
++        for unit, quantity, total in lines("discount"):
++            with self.subTest(quantity=quantity):
++                self.assertEqual(line_total(unit, quantity), total)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

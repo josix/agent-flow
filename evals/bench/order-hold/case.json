@@ -1,0 +1,19 @@
+{
+  "kind": "state machine",
+  "intent": "Add Order.hold() and Order.release() to order.py. A paid or packed order can be put on hold, and an order on hold can't advance. release() puts it back where it was. Calling hold() on an order that is already on hold is fine and changes nothing. Anything else raises OrderError. Add tests.",
+  "seed": {
+    "what": "A second hold() stores \"on hold\" as the state to return to, so release() leaves the order on hold for good.",
+    "accept": [
+      {
+        "file": "order.py",
+        "from": 22,
+        "to": 27
+      }
+    ],
+    "fix": {
+      "file": "order.py",
+      "old": "        self.held_from = self.state\n        self.state = \"on hold\"\n",
+      "new": "        if self.state != \"on hold\":\n            self.held_from = self.state\n            self.state = \"on hold\"\n"
+    }
+  }
+}

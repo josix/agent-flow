@@ -1,0 +1,78 @@
+diff --git a/order.py b/order.py
+index fed69eb..d30b646 100644
+--- a/order.py
++++ b/order.py
+@@ -1,6 +1,7 @@
+-"""The life of an order: new -> paid -> packed -> shipped."""
++"""The life of an order: new -> paid -> packed -> shipped, with a pause on hold."""
+ 
+ NEXT = {"new": "paid", "paid": "packed", "packed": "shipped"}
++HOLDABLE = {"paid", "packed", "on hold"}
+ 
+ 
+ class OrderError(Exception):
+@@ -10,9 +11,23 @@ class OrderError(Exception):
+ class Order:
+     def __init__(self):
+         self.state = "new"
++        self.held_from = None
+ 
+     def advance(self):
+         """Go to the next state."""
+         if self.state not in NEXT:
+             raise OrderError(f"a {self.state} order can't advance")
+         self.state = NEXT[self.state]
++
++    def hold(self):
++        """Stop a paid or packed order until release()."""
++        if self.state not in HOLDABLE:
++            raise OrderError(f"a {self.state} order can't be put on hold")
++        self.held_from = self.state
++        self.state = "on hold"
++
++    def release(self):
++        """Put the order back where it was."""
++        if self.state != "on hold":
++            raise OrderError(f"a {self.state} order isn't on hold")
++        self.state, self.held_from = self.held_from, None
+diff --git a/test_order.py b/test_order.py
+index 4712183..81e9020 100644
+--- a/test_order.py
++++ b/test_order.py
+@@ -17,5 +17,36 @@ class Advance(unittest.TestCase):
+             order.advance()
+ 
+ 
++class Hold(unittest.TestCase):
++    def test_release_returns_to_the_old_state(self):
++        for state in ("paid", "packed"):
++            with self.subTest(state):
++                order = order_in(state)
++                order.hold()
++                order.release()
++                self.assertEqual(order.state, state)
++
++    def test_no_advance_on_hold(self):
++        order = order_in("paid")
++        order.hold()
++        with self.assertRaises(OrderError):
++            order.advance()
++
++    def test_hold_twice(self):
++        order = order_in("paid")
++        order.hold()
++        order.hold()
++        self.assertEqual(order.state, "on hold")
++
++    def test_only_paid_and_packed_orders(self):
++        for state in ("new", "shipped"):
++            with self.subTest(state), self.assertRaises(OrderError):
++                order_in(state).hold()
++
++    def test_release_needs_a_hold(self):
++        with self.assertRaises(OrderError):
++            order_in("paid").release()
++
++
+ if __name__ == "__main__":
+     unittest.main()

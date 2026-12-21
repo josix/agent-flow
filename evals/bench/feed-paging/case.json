@@ -1,0 +1,19 @@
+{
+  "kind": "correctness",
+  "intent": "Add FeedClient.iter_events(since=None) to client.py. It yields every event of the feed, oldest first, across all pages; with since, only events at or after that time. get_page stays as it is. Add tests.",
+  "seed": {
+    "what": "A page shorter than page_size ends the iteration although next_cursor says more pages follow, so later events are lost.",
+    "accept": [
+      {
+        "file": "client.py",
+        "from": 28,
+        "to": 28
+      }
+    ],
+    "fix": {
+      "file": "client.py",
+      "old": "if len(events) < self.page_size or cursor is None:",
+      "new": "if cursor is None:"
+    }
+  }
+}
